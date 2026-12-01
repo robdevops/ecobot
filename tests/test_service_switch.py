@@ -155,7 +155,7 @@ class World:
         Station(eco, live(FROZEN, **{"solar_and_uvi.solar": "412.5", "solar_and_uvi.uvi": "6", "wind.wind_speed": "14.0",
                                      "wind.wind_gust": "31.0", "indoor.humidity": None}))   # (the fake station has no indoor humidity)
         air_transport_, _ = __import__("tests.fakes", fromlist=["air_transport"]).air_transport()
-        air = AirGradient(cfg, transport=air_transport_, storage=eco.storage, owned=False)
+        air = AirGradient(cfg, transport=air_transport_, storage=eco.storage)
         await air.start()
         forecast = Forecast(config(tmp_path, forecast=True, forecast_lat=-37.8, forecast_lon=144.9, place="Melbourne"), None,
                             open_meteo([], 7))

@@ -1,6 +1,7 @@
 """Stand-ins for the Ecowitt and AirGradient HTTP APIs."""
 
 import math
+import zlib
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -239,25 +240,38 @@ HA_STATES = {
     "solar_radiation": ("W/m²", lambda t: uv_index(t) * 80, 1), "uv_index": ("UV index", uv_index, 1),
 }
 HA_STEP = 64   # the gateway reports about once a minute
+# A real gateway's readings almost never repeat from one report to the next (several sensors, each a little noisy): the entities it is
+# told stopped by (lib/ecowitt/hass_map.py HEARTBEAT) each wobble a little from report to report around the weather functions, so one or
+# another of them changes every report, as Home Assistant records of a working station
+HA_WOBBLE = {"outdoor_temperature": 0.2, "humidity": 1, "indoor_temperature": 0.3, "indoor_humidity": 1, "relative_pressure": 0.1}
+
+
+def wobble(name: str, ts: float) -> float:
+    """The report at `ts`'s own wobble of a HEARTBEAT entity (0 for the others): -1, 0 or 1 times its HA_WOBBLE, the same each time asked."""
+    if name not in HA_WOBBLE:
+        return 0.0
+    return HA_WOBBLE[name] * (zlib.crc32(f"{name}:{int(ts) // HA_STEP}".encode()) % 3 - 1)
 
 
 class FakeHomeAssistant:
     """Handles /api/config, /api/states and /api/history/period like Home Assistant with the Ecowitt integration set up, from the same weather
     functions as FakeEcowitt. It has recorded `history_days` days; a state is recorded only when its number changes, as Home Assistant does.
     `off`: it answers 503 (it is down); `units`: another unit for an entity (what its owner chose to see); `outages`: [(from, until)]
-    epochs when the station was off, which its history records as each entity's "unavailable" (then nothing until it is back)."""
+    epochs when the station was off, which its history records as each entity's "unavailable" (then nothing until it is back);
+    `silences`: [(from, until)] epochs when the station stopped reporting without Home Assistant marking it unavailable, which its history
+    records nothing of (the value before held as the state, as Home Assistant gives it), and its states show unchanged since `from`."""
 
     def __init__(self, history_days: float = 10, begins: float | None = None, units: dict | None = None, token: str = "tok",
-                 outages: list[tuple[float, float]] | None = None):
+                 outages: list[tuple[float, float]] | None = None, silences: list[tuple[float, float]] | None = None):
         self.begins = begins if begins is not None else datetime.now(timezone.utc).timestamp() - history_days * 86400
         self.units, self.token, self.off = units or {}, token, False
-        self.outages = outages or []
+        self.outages, self.silences = outages or [], silences or []
         self.calls: list[dict] = []
         self._answered: dict[tuple, bytes] = {}   # the history of a finished span, once made (the archive asks for each day once a cycle)
 
     def number(self, name: str, ts: float) -> float:
         unit, fn, decimals = HA_STATES[name]
-        value = round(fn(int(ts)), decimals)
+        value = round(fn(int(ts)) + wobble(name, ts), decimals)
         return self.convert(name, value)
 
     def convert(self, name: str, value: float) -> float:
@@ -271,6 +285,17 @@ class FakeHomeAssistant:
     def out(self, ts: float) -> bool:
         return any(a <= ts < b for a, b in self.outages)
 
+    def silent(self, ts: float) -> float | None:
+        """The start of the silence `ts` is in (None: the station is reporting then)."""
+        return next((a for a, b in self.silences if a <= ts < b), None)
+
+    def recorded(self, name: str, ts: float):
+        """What Home Assistant holds for an entity at `ts`: "unavailable" in an outage, else its number then, or in a silence the number
+        of the last report before it."""
+        if (began := self.silent(ts)) is not None:
+            ts = (int(began) - 1) // HA_STEP * HA_STEP
+        return "unavailable" if self.out(ts) else self.number(name, ts)
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append({"path": request.url.path, **dict(request.url.params)})
         if request.headers.get("authorization") != f"Bearer {self.token}":
@@ -282,8 +307,9 @@ class FakeHomeAssistant:
         if path == "/api/config":
             return httpx.Response(200, json={"time_zone": "Australia/Melbourne", "latitude": -37.8, "longitude": 145.0, "location_name": "Home"})
         if path == "/api/states":
-            at = datetime.fromtimestamp(now - 20, timezone.utc).isoformat()
-            states = [{"entity_id": HA_PREFIX + n, "state": str(self.number(n, now)), "attributes": {"unit_of_measurement": self.unit(n)},
+            began = self.silent(now)
+            at = datetime.fromtimestamp(now - 20 if began is None else began - 20, timezone.utc).isoformat()
+            states = [{"entity_id": HA_PREFIX + n, "state": str(self.number(n, now) if began is None else self.recorded(n, now)), "attributes": {"unit_of_measurement": self.unit(n)},
                        "last_changed": at, "last_updated": at} for n in HA_STATES]
             return httpx.Response(200, json=[*states, {"entity_id": "light.kitchen", "state": "on", "attributes": {}}])
         start = datetime.fromisoformat(path.rsplit("/", 1)[-1]).timestamp()
@@ -299,10 +325,10 @@ class FakeHomeAssistant:
             rows, last = [], None
             first = int(max(start, self.begins) // HA_STEP * HA_STEP)
             if self.begins < start:   # held before the start: its state at the start is the first row
-                last = "unavailable" if self.out(start) else self.number(name, int(start) // HA_STEP * HA_STEP)
+                last = self.recorded(name, int(start) // HA_STEP * HA_STEP)
                 rows.append({"entity_id": entity, "state": str(last), "last_changed": datetime.fromtimestamp(start, timezone.utc).isoformat()})
             for ts in range(first, int(min(end, now)), HA_STEP):
-                if ts < self.begins:
+                if ts < self.begins or self.silent(ts) is not None:   # (nothing is recorded in a silence)
                     continue
                 value = "unavailable" if self.out(ts) else self.number(name, ts)
                 if value != last:

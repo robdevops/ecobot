@@ -94,20 +94,27 @@ class AirGradient(Source):
 
     name = "AirGradient"
 
-    def __init__(self, cfg: Config, transport=None, ha: HomeAssistant | None = None, storage: Storage | None = None,
-                 owned: bool | None = None):
+    def __init__(self, cfg: Config, transport=None, ha: HomeAssistant | None = None, storage: Storage | None = None):
         """ha: the process's Home Assistant client, shared with the weather station (so a failing Home Assistant is said once), held and
-        let go of at close; else one of its own when Home Assistant is set. storage: the bot's file (lib/storage), the station's, shared; without one the source opens it itself.
-        owned: the file is this source's to close (so when it opened it, or no station has it)."""
+        let go of at close; else one of its own when Home Assistant is set. storage: the bot's file (lib/storage), the station's, shared:
+        held, and let go of at close, as the station does; without one the source opens it itself. A constructor that fails lets go of
+        the file before it raises."""
         self.loc, self.tz = cfg.airgradient_location or "local", cfg.tz   # (the stored readings are kept under this)
         self.token = cfg.airgradient_token
         self.cloud = cfg.airgradient_cloud    # without an account (or with MCP_AIRGRADIENT_SOURCE saying not) the cloud is never asked
         self.link = ("live chart", cfg.airgradient_dashboard) if cfg.airgradient_dashboard else None
         self.client = httpx.AsyncClient(timeout=15, transport=transport, verify=ssl_context())
         self.local = LocalSensor(cfg.airgradient_local_url, cloud=self.cloud) if cfg.airgradient_local else None   # the monitor's own server
-        owned = (storage is None) if owned is None else owned
-        storage = storage or Storage(cfg.storage_path, cfg.tz)
-        self.store = AirReadings(storage, self.loc, self.tz, owned)
+        storage = storage.held() if storage is not None else Storage(cfg.storage_path, cfg.tz)
+        try:
+            self._made(cfg, storage, ha)
+        except BaseException:
+            storage.close()
+            raise
+
+    def _made(self, cfg: Config, storage: Storage, ha: HomeAssistant | None):
+        """The rest of the constructor, with the file held (its client of Home Assistant taken last)."""
+        self.store = AirReadings(storage, self.loc, self.tz, owned=True)
         self._current: tuple[dict, float] | None = None       # (raw row, fetched at)
         self._names: dict = {}                                # the sensor's name and type, from the last cloud reading
         self._recent: dict[date, tuple[list[dict], float]] = {}  # today / just-finished days, refreshed

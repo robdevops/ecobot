@@ -253,3 +253,30 @@ async def test_a_stations_live_reading_is_stale_by_the_rule_the_air_monitors_is(
                    {"entity_id": "sensor.air_nox_index", "state": "1", "last_updated": iso(now - 6 * 3600)}]
         assert (air_live(monitor, {"sensor.air_voc_index": "voc_index", "sensor.air_nox_index": "nox_index"}, now) is None) == stale, age
         await api.close()
+
+
+async def test_a_station_silent_mid_history_is_no_readings_of_its_own_a_steady_one_is_back_after_it_and_the_cloud_fills_it(tmp_path):
+    """No "unavailable": the gateway stops reporting and Home Assistant records nothing until it is back. Its values end HOLD_SECONDS after
+    its last report; the rain rate, 0 before and after (so nothing is recorded as it comes back), is read again from then."""
+    from lib.homeassistant import HOLD_SECONDS
+    now = datetime.now(timezone.utc).timestamp()
+    silence = (now - 4 * 3600 - 37, now - 2 * 3600 + 11)
+    held_to = silence[0] + HOLD_SECONDS                     # (its last report is held HOLD_SECONDS, as for a still night)
+    inside = lambda stamps: [b for b in stamps if held_to <= b and b + 300 <= silence[1]]
+    api, _ = api_for(history_days=2, silences=[silence])
+    alone = await api.history("x", "5min", local_now() - timedelta(hours=6), local_now(), "outdoor,rainfall")
+    for field in (alone["outdoor"]["temperature"], alone["rainfall"]["rain_rate"]):
+        stamps = [int(t) for t in field["list"]]
+        assert not inside(stamps) and min(stamps) < silence[0] and max(stamps) > silence[1]   # nothing carried across it
+        after = [b for b in stamps if b >= silence[1] + 300]
+        assert len(after) >= 20 and after == list(range(after[0], after[-1] + 1, 300))       # every five minutes since it came back
+    await api.close()
+    cloud_transport, cloud, home_transport, home = await cloud_and_home(tmp_path, silences=[silence])
+    eco = Ecowitt(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), cloud_transport, home_transport)
+    await eco.start()
+    cloud.calls.clear()
+    data = await eco.api.history(eco.mac, "5min", local_now() - timedelta(hours=6), local_now(), "outdoor")   # FallbackAPI.history: merged
+    stamps = sorted(int(t) for t in data["outdoor"]["temperature"]["list"])
+    assert len(inside(stamps)) >= 15                                                   # the silence, from the cloud
+    assert [c for c in cloud.calls if c["path"] == "history"]
+    await eco.close()

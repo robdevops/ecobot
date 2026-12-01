@@ -6,7 +6,8 @@ shared /api/states answer and its account of an outage (Trouble) are one. Each h
 closes it.
 
 Home Assistant records a state only when it changes: `states_of` reads an entity's history as [(when, value)], a None from when it was
-unavailable, and `ended` ends a value once the device it belongs to has stopped changing anything (HOLD_SECONDS).
+unavailable, and `cut` ends a value wherever the device it belongs to stopped changing anything for HOLD_SECONDS (and brings it back
+when the device does).
 """
 
 import asyncio
@@ -57,14 +58,33 @@ def states_of(rows: list[dict]) -> list[tuple[float, float | None]]:
     return sorted(out, key=lambda s: s[0])
 
 
-def ended(states: list[tuple[float, float | None]], heard: float | None, end: float) -> list[tuple[float, float | None]]:
-    """These states with the last value ended (a None) HOLD_SECONDS after `heard`, the device's last change of any entity of it, when that
-    is before `end`: a device that stops reporting without Home Assistant marking it unavailable keeps its entities' last states there,
-    which are not readings of the time after."""
-    if not states or states[-1][1] is None or heard is None:
-        return states
-    stop = max(heard, states[-1][0]) + HOLD_SECONDS
-    return [*states, (stop, None)] if stop < end else states
+def cut(found: dict[str, list[tuple[float, float | None]]], changes: list[float], end: float) -> dict[str, list[tuple[float, float | None]]]:
+    """These entities' states ({entity: [(when, value)]}) with every silence of their device cut: wherever `changes` (the times of every
+    state of the device's entities, oldest first) are more than HOLD_SECONDS apart, or the last of them is more than HOLD_SECONDS before
+    `end`, the device had stopped reporting without Home Assistant marking it unavailable. Each value held there ends (a None)
+    HOLD_SECONDS after the device's last change; and where the device changes again, the value comes back unless the entity has a state
+    of its own then: Home Assistant records nothing when a device resumes with the same value (NOx 1, rain rate 0), so without it a
+    steady entity would stay blank after the device was back."""
+    marks = sorted(set(changes))
+    gaps = [(a + HOLD_SECONDS, b) for a, b in zip(marks, [*marks[1:], None]) if (end if b is None else b) - a > HOLD_SECONDS]
+    if not gaps:
+        return found
+    out = {}
+    for entity, states in found.items():
+        told: list[tuple[float, float | None]] = []
+        i = 0
+        for stop, back in gaps:   # (no state of any of the device's entities lies between a gap's stop and its back)
+            while i < len(states) and states[i][0] < stop:
+                told.append(states[i])
+                i += 1
+            held = told[-1][1] if told else None
+            if held is None:
+                continue
+            told.append((stop, None))
+            if back is not None and not (i < len(states) and states[i][0] == back):
+                told.append((back, held))
+        out[entity] = told + states[i:]
+    return out
 
 
 NAME_NOT_FOUND = ("name or service not known", "nodename nor servname", "temporary failure in name resolution", "getaddrinfo failed")
@@ -151,23 +171,33 @@ class HomeAssistant:
     async def history(self, ids: list[str], start: float, end: float,
                       device: list[str] | None = None) -> dict[str, list[tuple[float, float | None]]]:
         """{entity id: [(when, value)]} for these entities between two epochs, each oldest first, as Home Assistant recorded them: a state
-        only when it changed, the one held at `start` first; None from when it was unavailable. A value is not held past HOLD_SECONDS
-        after the last change of any of these entities or of `device`'s (the rest of their device's, read with them so that a steady
-        reading asked for alone, rain rate 0 or solar 0 at night, isn't taken for a stop: `ended`). An entity it has no states for is
-        left out."""
+        only when it changed, the one held at `start` first; None from when it was unavailable. A value is not held across a silence of
+        the device, HOLD_SECONDS with no change of any of these entities or of `device`'s (the rest of their device's, read with them so
+        that a steady reading asked for alone, rain rate 0 or solar 0 at night, isn't taken for a stop): `cut`. An entity it has no states
+        for is left out."""
         when = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-        found = await self._get(f"/api/history/period/{when(start)}", end_time=when(end), filter_entity_id=",".join(dict.fromkeys([*ids, *(device or ())])),
-                                minimal_response="", no_attributes="")
-        out, heard = {}, None
+        # (asked from HOLD_SECONDS earlier: the state Home Assistant gives as held at the start of a request is dated to the start, so a
+        # silence that began before it would otherwise look like a change there, and its value be held another HOLD_SECONDS)
+        found = await self._get(f"/api/history/period/{when(start - HOLD_SECONDS)}", end_time=when(end),
+                                filter_entity_id=",".join(dict.fromkeys([*ids, *(device or ())])), minimal_response="", no_attributes="")
+        out, changes = {}, []
         for rows in found:
             if rows and (entity := rows[0].get("entity_id")) in {*ids, *(device or ())} and (states := states_of(rows)):
-                heard = states[-1][0] if heard is None else max(heard, states[-1][0])
+                changes += [t for t, _ in states]
                 if entity in ids:
                     out[entity] = states
         # Home Assistant records a state only when it changes, so its history can't tell a steady value from a device that stopped
         # reporting (nor can its states: their `last_reported`, as /api/states serves it, isn't moved by a report of the same value).
         # A working device changes one entity or another every minute or two: once none has for HOLD_SECONDS, it has stopped.
-        return {entity: ended(states, heard, end) for entity, states in out.items()}
+        return {entity: from_start(states, start) for entity, states in cut(out, changes, end).items()}
 
 
-__all__ = ["GONE", "HOLD_SECONDS", "HomeAssistant", "Trouble", "ended", "parse_time", "states_of"]
+def from_start(states: list[tuple[float, float | None]], start: float) -> list[tuple[float, float | None]]:
+    """These states from `start`: the one held then (dated `start`) first, then those after it."""
+    i = 0
+    while i < len(states) and states[i][0] <= start:
+        i += 1
+    return [(start, states[i - 1][1]), *states[i:]] if i else states
+
+
+__all__ = ["GONE", "HOLD_SECONDS", "HomeAssistant", "Trouble", "cut", "parse_time", "states_of"]

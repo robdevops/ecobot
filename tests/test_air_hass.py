@@ -341,3 +341,71 @@ def test_a_state_whose_time_cannot_be_read_keeps_its_value_as_one_with_no_time_d
               {"entity_id": "sensor.a_carbon_dioxide", "state": "400", "last_reported": datetime.fromtimestamp(now - 60, timezone.utc).isoformat()}]
     got = live(states, {"sensor.a_pm2_5": "pm2_5", "sensor.a_carbon_dioxide": "co2"}, now)
     assert got[STORED["pm2_5"][0][0]] == 5.0 and got[STORED["co2"][0][0]] == 400.0 and got["timestamp"] == "2027-01-15T07:59:00Z"
+
+
+class SilentHA(FakeHA):
+    """Home Assistant whose monitor stopped reporting for an hour, two hours ago, without being marked unavailable: nothing recorded in it.
+    Its NOx index is 1 throughout, so Home Assistant has only the one state of it (none as the monitor came back)."""
+
+    def __init__(self, now):
+        super().__init__()
+        self.silence = (now - 3 * 3600 - 37, now - 2 * 3600 + 11)
+        live = self.live
+        self.live = lambda: [*live(), state(PREFIX + "nox_index", 1)]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        got = super().__call__(request)
+        if request.url.path == "/api/states":
+            return got
+        a, b = self.silence
+        out = []
+        for rows in got.json():
+            if rows[0]["entity_id"].endswith("nox_index"):
+                out.append([{**rows[0], "state": "1"}])
+                continue
+            if kept := [r for r in rows if not a <= datetime.fromisoformat(r["last_changed"]).timestamp() < b]:
+                out.append([{**kept[0], "entity_id": rows[0]["entity_id"]}, *kept[1:]])
+        return httpx.Response(200, json=out)
+
+
+async def test_a_monitor_silent_mid_history_is_imported_as_no_readings_and_a_steady_one_is_back_after_it(tmp_path):
+    from lib.storage.catalogue import HOME_ASSISTANT
+    now = time.time()
+    fake = SilentHA(now)
+    air = await air_with(tmp_path, fake)
+    await air.import_history()
+    a, b = fake.silence
+    held_to = a + HOLD_SECONDS                                  # (its last report is held HOLD_SECONDS, as for a still night)
+    minutes = await air.store.load_minutes(int(now - 5 * 3600) // 60 * 60, int(now))
+    for name in ("voc_index", "nox_index"):
+        stamps = [m["ts"] for m in minutes if name in m]
+        assert not [t for t in stamps if held_to + 60 <= t < b - 60], name                    # no minute of the silence
+        assert any(t < a for t in stamps) and len([t for t in stamps if b + 60 <= t < now - 600]) > 60, name   # either side: back after it
+    rows = await air.store.load(int(now - 5 * 3600), int(now), srcs=(HOME_ASSISTANT,))
+    for name in ("voc_index", "nox_index"):
+        stamps = [r["ts"] for r in rows if name in r]
+        assert stamps and not [t for t in stamps if held_to + 300 <= t and t + 300 <= b], name   # nor five minutes
+        assert [t for t in stamps if t >= b + 300], name
+    await air.close()
+
+
+async def test_an_air_sensor_that_fails_to_be_made_leaves_the_files_hold_where_it_was(tmp_path, monkeypatch):
+    from lib.airgradient import source
+    from lib.storage import Storage
+    from tests.fakes import TZ
+    storage = Storage(tmp_path / "ecobot.sqlite", TZ)
+    before = storage._holders
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the warmer couldn't be made")
+    monkeypatch.setattr(source, "Warmer", broken)
+    transport, _ = air_transport()
+    with pytest.raises(RuntimeError):
+        AirGradient(config(tmp_path), transport=transport, storage=storage)
+    assert storage._holders == before                                                          # its hold let go of as it failed
+    monkeypatch.undo()
+    air = AirGradient(config(tmp_path), transport=transport, storage=storage)
+    assert storage._holders == before + 1
+    await air.close()
+    assert storage._holders == before                                                          # ... and a made one's at its close
+    storage.close()

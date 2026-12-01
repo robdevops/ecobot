@@ -123,7 +123,7 @@ async def main():
             eco = Ecowitt(cfg, transport=Offline(), storage=storage)
             eco.mac = macs[0]
         if air_sensors:
-            air = AirGradient(cfg, transport=Offline(), storage=storage, owned=eco is None)
+            air = AirGradient(cfg, transport=Offline(), storage=storage)
         if not (eco or air):
             storage.close()
             raise SystemExit(f"{folder / FILE} holds no sensors")
@@ -157,8 +157,7 @@ async def main():
         for source in (eco, air):
             if source:
                 await source.close()
-        if eco:
-            storage.close()   # (the station holds the file, so this script's own hold is let go of too)
+        storage.close()   # (each source holds the file, so this script's own hold is let go of too)
     print(f"written to {out}/")
 
 

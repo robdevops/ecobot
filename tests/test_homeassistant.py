@@ -6,7 +6,7 @@ import pytest
 from lib.ecowitt import Ecowitt
 from lib.ecowitt.live import BUCKET
 from lib.ecowitt.hass_api import Station
-from lib.homeassistant import HOLD_SECONDS, HomeAssistant, ended, ranges_of, states_of
+from lib.homeassistant import HOLD_SECONDS, HomeAssistant, cut, ranges_of, states_of
 from tests.fakes import archived_station, bands_of, config
 
 M = 1_800_000_000 // BUCKET * BUCKET
@@ -33,11 +33,24 @@ def test_a_sensor_unavailable_in_five_minutes_has_no_range_for_them_and_its_valu
 
 
 def test_a_value_is_ended_hold_seconds_after_the_device_last_changed_anything_when_that_is_before_the_end():
-    states = [(M, 20.0)]
-    assert ended(states, M + 600, M + 3600) == [(M, 20.0), (M + 600 + HOLD_SECONDS, None)]   # the device's last change at M + 600
-    assert ended(states, M + 3500, M + 3600) == states        # another of its entities changed lately: held to the end
-    assert ended(states, None, M + 3600) == states
-    assert ended([(M, 20.0), (M + 60, None)], M, M + 3600) == [(M, 20.0), (M + 60, None)]   # already unavailable
+    states = {"a": [(M, 20.0)]}
+    assert cut(states, [M, M + 600], M + 3600) == {"a": [(M, 20.0), (M + 600 + HOLD_SECONDS, None)]}   # the device's last change at M + 600
+    assert cut(states, list(range(M, M + 3600, 300)), M + 3600) == states   # its other entities changing all along: held to the end
+    assert cut(states, [M], M + 600) == states
+    assert cut({"a": [(M, 20.0), (M + 60, None)]}, [M, M + 60], M + 3600) == {"a": [(M, 20.0), (M + 60, None)]}   # already unavailable
+
+
+def test_a_silence_in_the_middle_is_cut_and_each_value_comes_back_when_the_device_does_unless_it_has_its_own_state_then():
+    back = M + 4000
+    states = {"steady": [(M, 1.0)],                                  # NOx 1 before and after: Home Assistant records nothing as it comes back
+              "moving": [(M, 20.0), (M + 300, 21.0), (back, 19.0)],  # a state of its own as the device comes back
+              "gone": [(M, 5.0), (M + 300, None)]}                    # unavailable before the silence: nothing to end or bring back
+    changes = [M, M + 300, back, back + 60]
+    assert cut(states, changes, back + 600) == {"steady": [(M, 1.0), (M + 300 + HOLD_SECONDS, None), (back, 1.0)],
+                                                 "moving": [(M, 20.0), (M + 300, 21.0), (M + 300 + HOLD_SECONDS, None), (back, 19.0)],
+                                                 "gone": [(M, 5.0), (M + 300, None)]}
+    tail = cut(states, changes, back + 60 + HOLD_SECONDS + 1)["steady"]   # ... and stopped again since: ended again
+    assert tail == [(M, 1.0), (M + 300 + HOLD_SECONDS, None), (back, 1.0), (back + 60 + HOLD_SECONDS, None)]
 
 
 def station_history(rows_of):
@@ -164,4 +177,25 @@ async def test_a_station_outage_home_assistant_recorded_gives_no_bands_and_no_va
     inside = [m for m in marks if out_from + BUCKET // 2 <= m <= out_until - BUCKET // 2]
     assert not inside                                                             # no band in the outage, not the last value held through it
     assert any(m < out_from for m in marks) and any(m > out_until for m in marks)  # the bands either side are kept
+    await eco.close()
+
+
+async def test_a_station_that_falls_silent_mid_history_gives_no_bands_in_the_silence_and_none_missing_anywhere_else(tmp_path, archived_cache):
+    """No "unavailable": Home Assistant just records nothing while the gateway is silent. The values end HOLD_SECONDS after its last report
+    and come back with it; over ten days of a working station (its readings change every report, as a real one's do) no stretch is lost."""
+    from tests.fakes import home_assistant_transport
+    eco, _ = await archived_station(tmp_path, archived_cache)
+    now = datetime.now(UTC).timestamp()
+    silence = (now - 6 * 3600 - 37, now - 4 * 3600 + 11)
+    transport, home = home_assistant_transport(history_days=10, silences=[silence])
+    eco.ha = HomeAssistant("http://ha", "tok", transport)
+    eco.station = Station(eco.ha)
+    await eco.import_ranges()
+    held_to = silence[0] + HOLD_SECONDS + BUCKET                     # (the last report before it is held HOLD_SECONDS, as for a still night)
+    for series in ("outdoor.temperature", "solar_and_uvi.solar"):   # (the solar: steady, at 0 all night)
+        marks = bands_of(eco.storage, eco.mac, series, int(home.begins), int(now))
+        assert not [m for m in marks if held_to <= m <= silence[1] - BUCKET // 2], series   # nothing in the silence
+        every = range(int(home.begins) // BUCKET * BUCKET + 2 * BUCKET, int(now) - 2 * BUCKET, BUCKET)
+        lost = [m for m in every if m not in marks and not silence[0] - BUCKET <= m <= silence[1] + BUCKET]
+        assert not lost, (series, lost[:5])                          # ... and a band for every other five minutes of the ten days
     await eco.close()
