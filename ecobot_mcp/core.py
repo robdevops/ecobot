@@ -82,6 +82,10 @@ async def start_sources(cfg: Config) -> tuple[list[Source], Config]:
             if source is not None:
                 await safely(source.close)
             return None
+        except BaseException:   # (cancelled as it started: the source made is closed, so it holds nothing, then the cancel goes on)
+            if source is not None:
+                await safely(source.close)
+            raise
         finally:
             took[kind.name] = time.monotonic() - started
     storage = None

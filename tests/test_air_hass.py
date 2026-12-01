@@ -10,7 +10,7 @@ import pytest
 from lib.airgradient import AirGradient
 from lib.airgradient.homeassistant import checked, entity_ids, find_prefix, live, ranges
 from lib.airgradient.metrics import STORED
-from lib.homeassistant import HOLD_SECONDS, HomeAssistant
+from lib.homeassistant import HOLD_SECONDS, REPORT_SECONDS, HomeAssistant
 from lib.timeutil import naive_local
 from tests.fakes import air_transport, config
 
@@ -330,7 +330,7 @@ async def test_a_value_that_stopped_reporting_without_going_unavailable_is_not_h
     air = await air_with(tmp_path, Stopped.__call__.__get__(fake))
     await air.import_history()
     minutes = [m["ts"] for m in await air.store.load_minutes(int(now - 3 * 3600) // 60 * 60, int(now)) if "voc_index" in m]
-    assert minutes and max(minutes) < stop + HOLD_SECONDS + 60                                       # held HOLD_SECONDS past its last change
+    assert minutes and max(minutes) < stop + REPORT_SECONDS + 60                                     # held a report or two past its last change
     await air.close()
 
 
@@ -375,7 +375,7 @@ async def test_a_monitor_silent_mid_history_is_imported_as_no_readings_and_a_ste
     air = await air_with(tmp_path, fake)
     await air.import_history()
     a, b = fake.silence
-    held_to = a + HOLD_SECONDS                                  # (its last report is held HOLD_SECONDS, as for a still night)
+    held_to = a + REPORT_SECONDS                                # (its last report is held a report or two)
     minutes = await air.store.load_minutes(int(now - 5 * 3600) // 60 * 60, int(now))
     for name in ("voc_index", "nox_index"):
         stamps = [m["ts"] for m in minutes if name in m]
@@ -409,3 +409,96 @@ async def test_an_air_sensor_that_fails_to_be_made_leaves_the_files_hold_where_i
     await air.close()
     assert storage._holders == before                                                          # ... and a made one's at its close
     storage.close()
+
+
+async def test_an_air_sensor_that_fails_to_be_made_closes_the_clients_it_had_made(tmp_path, monkeypatch):
+    import asyncio
+    from lib.airgradient import source
+    made = []
+
+    class Kept(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the warmer couldn't be made")
+    monkeypatch.setattr(source.httpx, "AsyncClient", Kept)   # (the sensor's own and its LocalSensor's)
+    monkeypatch.setattr(source, "Warmer", broken)
+    transport, _ = air_transport()
+    with pytest.raises(RuntimeError):
+        AirGradient(config(tmp_path, airgradient_local_url="http://monitor.local"), transport=transport)
+    await asyncio.sleep(0.05)                                                                 # (closed in the background)
+    assert len(made) == 2 and all(c.is_closed for c in made)
+
+
+async def test_a_weather_station_that_fails_to_be_made_lets_go_of_the_file_and_home_assistant_and_closes_its_cloud_client(tmp_path, monkeypatch):
+    import asyncio
+    from lib.ecowitt import source
+    from lib.storage import Storage
+    from tests.fakes import TZ, ecowitt_transport, home_assistant_transport
+    storage = Storage(tmp_path / "ecobot.sqlite", TZ)
+    ha_t, _ = home_assistant_transport()
+    ha = HomeAssistant("http://ha", "tok", ha_t)
+    eco_t, _ = ecowitt_transport()
+    clouds = []
+    plain = source.EcowittAPI
+
+    def kept(*args, **kwargs):
+        clouds.append(plain(*args, **kwargs))
+        return clouds[-1]
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the warmer couldn't be made")
+    monkeypatch.setattr(source, "EcowittAPI", kept)
+    monkeypatch.setattr(source, "Warmer", broken)
+    with pytest.raises(RuntimeError):
+        source.Ecowitt(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), eco_t, storage=storage, ha=ha)
+    await asyncio.sleep(0.05)
+    assert storage._holders == 1 and ha._holders == 1                                          # only their makers' holds left
+    assert clouds and clouds[0].client.is_closed and not ha.client.is_closed
+    with pytest.raises(RuntimeError):                                                          # its own client of Home Assistant: closed
+        source.Ecowitt(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), eco_t, ha_t, storage=storage)
+    await asyncio.sleep(0.05)
+    assert storage._holders == 1
+    await ha.close()
+    storage.close()
+    assert ha.client.is_closed
+
+
+async def test_a_source_lets_go_of_its_file_even_when_its_clients_close_fails(tmp_path):
+    from lib.storage import Storage
+    from tests.fakes import TZ
+    storage = Storage(tmp_path / "ecobot.sqlite", TZ)
+    transport, _ = air_transport()
+    air = AirGradient(config(tmp_path), transport=transport, storage=storage)
+
+    async def broken():
+        raise RuntimeError("the client couldn't be closed")
+    air.client.aclose = broken
+    with pytest.raises(RuntimeError):
+        await air.close()
+    assert storage._holders == 1
+    storage.close()
+
+
+async def test_a_start_cancelled_as_a_source_starts_closes_it_and_the_file(tmp_path, monkeypatch):
+    import asyncio
+    from ecobot_mcp import core
+    opened = []
+    plain = core.Storage
+
+    def kept(*args, **kwargs):
+        opened.append(plain(*args, **kwargs))
+        return opened[-1]
+
+    async def cancelled(self, wait=True):
+        raise asyncio.CancelledError()
+    air_t, _ = air_transport()
+    air_init = AirGradient.__init__
+    monkeypatch.setattr(core, "Storage", kept)
+    monkeypatch.setattr(core.AirGradient, "__init__", lambda self, c, **kw: air_init(self, c, transport=air_t, **kw))
+    monkeypatch.setattr(core.AirGradient, "start", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await core.start_sources(config(tmp_path, ecowitt_api_key="", ecowitt_app_key=""))
+    assert opened and opened[0]._holders == 0                                                  # the sensor's hold and the opener's let go of

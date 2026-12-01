@@ -15,7 +15,7 @@ from ..config import Config
 from ..lines import RANGE_KEEP_DAYS
 from ..sources import Source
 from ..timeutil import local_epoch, naive_local
-from ..warm import FAST_REFRESH_SECONDS, Warmer, safely
+from ..warm import FAST_REFRESH_SECONDS, Warmer, close_soon, safely
 from .api import FINE_CYCLES, EcowittAPI, GROUPS, NotInYet, unit_text
 from ..public_holidays import PublicHolidays
 from .fetch import Fetcher, Recent
@@ -94,16 +94,33 @@ class Ecowitt(Source):
         storage: the bot's file (lib/storage), opened at start, held and let go of at close (so a station that fails to start
         leaves it open for the air sensor); without one the station opens it itself.
         ha: the process's Home Assistant client (shared with the air sensor, so a failing Home Assistant is said once), held and let go of
-        at close; without one the station makes its own when Home Assistant is set."""
+        at close; without one the station makes its own when Home Assistant is set. A constructor that fails lets go of both, and closes
+        what it had made, before it raises."""
         self.tz = cfg.tz
-        cloud = EcowittAPI(cfg.ecowitt_api_key, cfg.ecowitt_app_key, transport) if cfg.ecowitt_cloud else None   # (before the holds below)
         self.storage = storage.held() if storage is not None else Storage(cfg.storage_path, cfg.tz)
+        self.ha: HomeAssistant | None = None
+        self.home: HomeAssistantAPI | None = None   # Home Assistant's API, if it is one of them (its first state is kept in the file)
+        cloud = None
+        try:
+            cloud = EcowittAPI(cfg.ecowitt_api_key, cfg.ecowitt_app_key, transport) if cfg.ecowitt_cloud else None
+            self._made(cfg, cloud, ha, ha_transport)
+        except BaseException:   # (nothing is left held by a station that was never made: the file, Home Assistant, the clients)
+            self.storage.close()
+            for client in (self.home and self.home.ha, self.ha):
+                if client is not None:
+                    client.let_go()
+            if cloud is not None:
+                close_soon(cloud.close)
+            raise
+
+    def _made(self, cfg: Config, cloud: EcowittAPI | None, ha: HomeAssistant | None, ha_transport):
+        """The rest of the constructor, with the file held."""
         self.fetches = Recent()   # the newest fetches, read from the storage while fresh
         macs = sorted({s.device for s in self.storage.sensors.all() if s.kind != AIR[0]})   # the station the file holds, so Home Assistant's readings join its history
         self.ha = (ha.held() if ha else HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token, ha_transport)) if cfg.homeassistant else None
         home = HomeAssistantAPI(self.ha, cfg.tz, macs[0] if len(macs) == 1 else "HOMEASSISTANT") if cfg.ecowitt_home_assistant else None
+        self.home = home
         self.api = FallbackAPI(home, cloud, cfg.tz) if home and cloud else home or cloud
-        self.home = home                     # Home Assistant's API, if it is one of them (its first state is kept in the file)
         self.via = "HA/cloud" if home and cloud else "HA" if home else "cloud"
         self.has_minutes = home is not None   # (only Home Assistant has minutes)
         self.fast = home                     # the API that can be asked every LIVE_POLL_SECONDS, if any

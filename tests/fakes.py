@@ -282,6 +282,10 @@ class FakeHomeAssistant:
     def unit(self, name: str) -> str:
         return self.units.get(name, HA_STATES[name][0])
 
+    def apart(self, name: str) -> float:
+        """How long after a report's first entity this one is written: Home Assistant stamps each as it writes it, a few ms apart."""
+        return list(HA_STATES).index(name) * 0.004
+
     def out(self, ts: float) -> bool:
         return any(a <= ts < b for a, b in self.outages)
 
@@ -332,7 +336,7 @@ class FakeHomeAssistant:
                     continue
                 value = "unavailable" if self.out(ts) else self.number(name, ts)
                 if value != last:
-                    row = {"state": str(value), "last_changed": datetime.fromtimestamp(ts + 0.25, timezone.utc).isoformat()}
+                    row = {"state": str(value), "last_changed": datetime.fromtimestamp(ts + 0.25 + self.apart(name), timezone.utc).isoformat()}
                     rows.append({"entity_id": entity, **row} if not rows else row)
                     last = value
             if rows:

@@ -6,8 +6,8 @@ shared /api/states answer and its account of an outage (Trouble) are one. Each h
 closes it.
 
 Home Assistant records a state only when it changes: `states_of` reads an entity's history as [(when, value)], a None from when it was
-unavailable, and `cut` ends a value wherever the device it belongs to stopped changing anything for HOLD_SECONDS (and brings it back
-when the device does).
+unavailable, and `cut` ends a value wherever the device it belongs to stopped changing anything for HOLD_SECONDS (REPORT_SECONDS after its last
+change, and brings it back when the device does).
 """
 
 import asyncio
@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from ..netenv import local_name_hint
 from ..tls import ssl_context
+from ..warm import close_soon
 
 log = logging.getLogger(__name__)
 
@@ -34,10 +35,15 @@ def parse_time(text: str) -> float:
 
 
 GONE = ("unavailable", "unknown")   # the states Home Assistant gives a sensor it has no reading of: the value before them ends there
-HOLD_SECONDS = 900   # how long a value holds past the device's last change of any of its entities, once none of them changes: a working
-                     # device (the AirGradient monitor, the Ecowitt gateway) changes one or another of them every minute or few (temperature,
-                     # humidity, CO2, pressure ...), with room to spare for a still night; one of its entities alone may rightly stay the
-                     # same for hours (NOx 1, rain rate 0), and is held while the others change
+HOLD_SECONDS = 600   # how long a device may go without a change of any of its entities before it is taken to have stopped: a working
+                     # device (the AirGradient monitor, the Ecowitt gateway) is read every minute or so and changes one or another of them
+                     # every time (several sensors, each a little noisy: temperature, humidity, CO2, pressure ...), so ten reports with no
+                     # change at all is a stop, not a still night (device.STALE_SECONDS says the same of its live states); one of its
+                     # entities alone may rightly stay the same for hours (NOx 1, rain rate 0), and is held while the others change
+REPORT_SECONDS = 120   # ... and once it has stopped, how long its values hold past its last change: about two reports (the one that
+                       # changed something, and perhaps one more that changed nothing before it went quiet), not the whole HOLD_SECONDS
+TOGETHER_SECONDS = 10  # the states of one report: Home Assistant stamps each of a device's entities as it writes it, a little apart, so
+                       # a state this soon after the device's first change after a silence is of the same report
 
 
 def states_of(rows: list[dict]) -> list[tuple[float, float | None]]:
@@ -62,11 +68,12 @@ def cut(found: dict[str, list[tuple[float, float | None]]], changes: list[float]
     """These entities' states ({entity: [(when, value)]}) with every silence of their device cut: wherever `changes` (the times of every
     state of the device's entities, oldest first) are more than HOLD_SECONDS apart, or the last of them is more than HOLD_SECONDS before
     `end`, the device had stopped reporting without Home Assistant marking it unavailable. Each value held there ends (a None)
-    HOLD_SECONDS after the device's last change; and where the device changes again, the value comes back unless the entity has a state
-    of its own then: Home Assistant records nothing when a device resumes with the same value (NOx 1, rain rate 0), so without it a
-    steady entity would stay blank after the device was back."""
+    REPORT_SECONDS after the device's last change; and where the device changes again, the value comes back unless the entity has a
+    state of its own in that report (within TOGETHER_SECONDS of the device's first change then; its value from before the silence is
+    not put back for a moment, nor into that stretch's lows and highs): Home Assistant records nothing when a device resumes with the
+    same value (NOx 1, rain rate 0), so without it a steady entity would stay blank after the device was back."""
     marks = sorted(set(changes))
-    gaps = [(a + HOLD_SECONDS, b) for a, b in zip(marks, [*marks[1:], None]) if (end if b is None else b) - a > HOLD_SECONDS]
+    gaps = [(a + REPORT_SECONDS, b) for a, b in zip(marks, [*marks[1:], None]) if (end if b is None else b) - a > HOLD_SECONDS]
     if not gaps:
         return found
     out = {}
@@ -81,7 +88,7 @@ def cut(found: dict[str, list[tuple[float, float | None]]], changes: list[float]
             if held is None:
                 continue
             told.append((stop, None))
-            if back is not None and not (i < len(states) and states[i][0] == back):
+            if back is not None and not (i < len(states) and states[i][0] - back <= TOGETHER_SECONDS):
                 told.append((back, held))
         out[entity] = told + states[i:]
     return out
@@ -140,6 +147,14 @@ class HomeAssistant:
             self._states_flight.cancel()
         await self.client.aclose()
 
+    def let_go(self):
+        """close() where nothing can be awaited (a constructor that fails, letting go of the hold it took): the hold is let go of now,
+        and the client closed in the background if it was the last."""
+        self._holders -= 1
+        if self._holders <= 0:
+            self._holders += 1   # (close lets go of it)
+            close_soon(self.close)
+
     async def _get(self, path: str, **params):
         res = await self.client.get(path, params=params or None)
         res.raise_for_status()
@@ -177,7 +192,7 @@ class HomeAssistant:
         for is left out."""
         when = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
         # (asked from HOLD_SECONDS earlier: the state Home Assistant gives as held at the start of a request is dated to the start, so a
-        # silence that began before it would otherwise look like a change there, and its value be held another HOLD_SECONDS)
+        # silence that began before it would otherwise look like a change there, and its value be held into the time asked for)
         found = await self._get(f"/api/history/period/{when(start - HOLD_SECONDS)}", end_time=when(end),
                                 filter_entity_id=",".join(dict.fromkeys([*ids, *(device or ())])), minimal_response="", no_attributes="")
         out, changes = {}, []
@@ -188,7 +203,7 @@ class HomeAssistant:
                     out[entity] = states
         # Home Assistant records a state only when it changes, so its history can't tell a steady value from a device that stopped
         # reporting (nor can its states: their `last_reported`, as /api/states serves it, isn't moved by a report of the same value).
-        # A working device changes one entity or another every minute or two: once none has for HOLD_SECONDS, it has stopped.
+        # A working device changes one entity or another every report, about every minute: once none has for HOLD_SECONDS, it has stopped.
         return {entity: from_start(states, start) for entity, states in cut(out, changes, end).items()}
 
 
@@ -200,4 +215,4 @@ def from_start(states: list[tuple[float, float | None]], start: float) -> list[t
     return [(start, states[i - 1][1]), *states[i:]] if i else states
 
 
-__all__ = ["GONE", "HOLD_SECONDS", "HomeAssistant", "Trouble", "cut", "parse_time", "states_of"]
+__all__ = ["GONE", "HOLD_SECONDS", "REPORT_SECONDS", "TOGETHER_SECONDS", "HomeAssistant", "Trouble", "cut", "parse_time", "states_of"]

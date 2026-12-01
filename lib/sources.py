@@ -36,5 +36,7 @@ class Source(ABC):
         return now_local(self.tz)
 
     async def close(self):
-        await self.client.aclose()
-        self.store.close()
+        try:
+            await self.client.aclose()
+        finally:   # (its hold of the file is let go of even when the client's close fails)
+            self.store.close()

@@ -6,7 +6,7 @@ import pytest
 from lib.ecowitt import Ecowitt
 from lib.ecowitt.live import BUCKET
 from lib.ecowitt.hass_api import Station
-from lib.homeassistant import HOLD_SECONDS, HomeAssistant, cut, ranges_of, states_of
+from lib.homeassistant import HOLD_SECONDS, REPORT_SECONDS, TOGETHER_SECONDS, HomeAssistant, cut, ranges_of, states_of
 from tests.fakes import archived_station, bands_of, config
 
 M = 1_800_000_000 // BUCKET * BUCKET
@@ -32,11 +32,12 @@ def test_a_sensor_unavailable_in_five_minutes_has_no_range_for_them_and_its_valu
     assert found[M + 300][1:] == (25.0, 25.0)       # back, at M + 400
 
 
-def test_a_value_is_ended_hold_seconds_after_the_device_last_changed_anything_when_that_is_before_the_end():
+def test_a_value_is_ended_a_report_or_two_after_the_device_last_changed_anything_once_it_has_been_silent_hold_seconds():
     states = {"a": [(M, 20.0)]}
-    assert cut(states, [M, M + 600], M + 3600) == {"a": [(M, 20.0), (M + 600 + HOLD_SECONDS, None)]}   # the device's last change at M + 600
+    assert cut(states, [M, M + 600], M + 3600) == {"a": [(M, 20.0), (M + 600 + REPORT_SECONDS, None)]}   # the device's last change at M + 600
     assert cut(states, list(range(M, M + 3600, 300)), M + 3600) == states   # its other entities changing all along: held to the end
-    assert cut(states, [M], M + 600) == states
+    assert cut(states, [M], M + HOLD_SECONDS) == states                     # not silent long enough yet to be taken for a stop
+    assert REPORT_SECONDS < HOLD_SECONDS <= 600                             # ten reports with nothing changed is a stop
     assert cut({"a": [(M, 20.0), (M + 60, None)]}, [M, M + 60], M + 3600) == {"a": [(M, 20.0), (M + 60, None)]}   # already unavailable
 
 
@@ -46,11 +47,25 @@ def test_a_silence_in_the_middle_is_cut_and_each_value_comes_back_when_the_devic
               "moving": [(M, 20.0), (M + 300, 21.0), (back, 19.0)],  # a state of its own as the device comes back
               "gone": [(M, 5.0), (M + 300, None)]}                    # unavailable before the silence: nothing to end or bring back
     changes = [M, M + 300, back, back + 60]
-    assert cut(states, changes, back + 600) == {"steady": [(M, 1.0), (M + 300 + HOLD_SECONDS, None), (back, 1.0)],
-                                                 "moving": [(M, 20.0), (M + 300, 21.0), (M + 300 + HOLD_SECONDS, None), (back, 19.0)],
+    assert cut(states, changes, back + 600) == {"steady": [(M, 1.0), (M + 300 + REPORT_SECONDS, None), (back, 1.0)],
+                                                 "moving": [(M, 20.0), (M + 300, 21.0), (M + 300 + REPORT_SECONDS, None), (back, 19.0)],
                                                  "gone": [(M, 5.0), (M + 300, None)]}
     tail = cut(states, changes, back + 60 + HOLD_SECONDS + 1)["steady"]   # ... and stopped again since: ended again
-    assert tail == [(M, 1.0), (M + 300 + HOLD_SECONDS, None), (back, 1.0), (back + 60 + HOLD_SECONDS, None)]
+    assert tail == [(M, 1.0), (M + 300 + REPORT_SECONDS, None), (back, 1.0), (back + 60 + REPORT_SECONDS, None)]
+
+
+def test_a_value_from_before_a_silence_is_not_put_back_when_the_entity_has_a_new_one_in_the_same_report_a_moment_later():
+    """Home Assistant stamps each entity of a report as it writes it, a little apart: only the first is at the device's first change
+    after the silence. The others' new values, a moment later, are theirs; the old one from before the silence is not put back."""
+    back = M + 5000.0
+    states = {"a": [(M, 10.0), (back + 0.05, 25.0)], "b": [(M, 50.0), (back, 60.0)], "steady": [(M, 1.0)]}
+    got = cut(states, [M, back, back + 0.05], back + 300)
+    assert got == {"a": [(M, 10.0), (M + REPORT_SECONDS, None), (back + 0.05, 25.0)],
+                   "b": [(M, 50.0), (M + REPORT_SECONDS, None), (back, 60.0)],
+                   "steady": [(M, 1.0), (M + REPORT_SECONDS, None), (back, 1.0)]}          # (no state of its own then: back)
+    assert ranges_of(got["a"], back - 300, back + 300, BUCKET) == {M + 5100: (2, 25.0, 25.0)}   # its band as it came back: 25, not 10 to 25
+    later = cut({"a": [(M, 10.0), (back + TOGETHER_SECONDS + 30, 25.0)]}, [M, back, back + TOGETHER_SECONDS + 30], back + 300)
+    assert later["a"] == [(M, 10.0), (M + REPORT_SECONDS, None), (back, 10.0), (back + TOGETHER_SECONDS + 30, 25.0)]   # a later report's: back first
 
 
 def station_history(rows_of):
@@ -70,7 +85,7 @@ async def test_a_steady_reading_of_a_station_still_reporting_is_held_and_one_tha
     found = (await station_history(rows(M + 3000)).ranges(M - 1200, M + 3000))["outdoor.temperature"]
     assert max(found) == M + 3000 - 300 and all(v[1:] == (20.0, 20.0) for v in found.values())   # the pressure still changing: held
     found = (await station_history(rows(M - 900)).ranges(M - 1200, M + 3000))["outdoor.temperature"]
-    assert HOLD_SECONDS == 900 and max(found) == M   # nothing of the station changed after M - 960: held HOLD_SECONDS (to M - 60), then none
+    assert max(found) == M - 900   # nothing of the station changed after M - 960: held REPORT_SECONDS (to M - 840), then none
 
 
 def test_a_five_minutes_range_is_the_states_changed_to_in_it_and_the_one_held_as_it_began():
@@ -97,8 +112,8 @@ def station(entities: dict[str, list[dict]], extra_states=()):
 
 
 async def test_the_readings_home_assistant_kept_become_ranges_by_series_with_the_stations_names_found():
-    temperature = [{"state": "20.0", "last_changed": iso(M - 1000)}, {"state": "23.0", "last_changed": iso(M + 20)}]
-    vpd = [{"state": "8.0", "last_changed": iso(M - 1000)}, {"state": "12.0", "last_changed": iso(M + 20)}]
+    temperature = [{"state": "20.0", "last_changed": iso(M - 500)}, {"state": "23.0", "last_changed": iso(M + 20)}]   # (a station
+    vpd = [{"state": "8.0", "last_changed": iso(M - 500)}, {"state": "12.0", "last_changed": iso(M + 20)}]               # still reporting)
     transport, seen = station({"sensor.ws2900_outdoor_temperature": temperature, "sensor.ws2900_vapour_pressure_deficit": vpd,
                                "sensor.ws2900_wind_speed": [{"state": "5", "last_changed": iso(M)}]})
     home = Station(HomeAssistant("http://ha.local:8123/", "secret", transport))
@@ -181,7 +196,7 @@ async def test_a_station_outage_home_assistant_recorded_gives_no_bands_and_no_va
 
 
 async def test_a_station_that_falls_silent_mid_history_gives_no_bands_in_the_silence_and_none_missing_anywhere_else(tmp_path, archived_cache):
-    """No "unavailable": Home Assistant just records nothing while the gateway is silent. The values end HOLD_SECONDS after its last report
+    """No "unavailable": Home Assistant just records nothing while the gateway is silent. The values end REPORT_SECONDS after its last report
     and come back with it; over ten days of a working station (its readings change every report, as a real one's do) no stretch is lost."""
     from tests.fakes import home_assistant_transport
     eco, _ = await archived_station(tmp_path, archived_cache)
@@ -191,7 +206,7 @@ async def test_a_station_that_falls_silent_mid_history_gives_no_bands_in_the_sil
     eco.ha = HomeAssistant("http://ha", "tok", transport)
     eco.station = Station(eco.ha)
     await eco.import_ranges()
-    held_to = silence[0] + HOLD_SECONDS + BUCKET                     # (the last report before it is held HOLD_SECONDS, as for a still night)
+    held_to = silence[0] + REPORT_SECONDS + BUCKET                   # (the last report before it is held a report or two)
     for series in ("outdoor.temperature", "solar_and_uvi.solar"):   # (the solar: steady, at 0 all night)
         marks = bands_of(eco.storage, eco.mac, series, int(home.begins), int(now))
         assert not [m for m in marks if held_to <= m <= silence[1] - BUCKET // 2], series   # nothing in the silence
@@ -199,3 +214,24 @@ async def test_a_station_that_falls_silent_mid_history_gives_no_bands_in_the_sil
         lost = [m for m in every if m not in marks and not silence[0] - BUCKET <= m <= silence[1] + BUCKET]
         assert not lost, (series, lost[:5])                          # ... and a band for every other five minutes of the ten days
     await eco.close()
+
+
+async def test_a_station_back_from_a_silence_has_each_new_value_at_its_own_time_not_the_old_one_put_back_a_moment_before():
+    """Home Assistant stamps each entity of the gateway's report a few ms apart (the fake as well): only the first is at the station's
+    first change after the silence, and the others' values from before it are not put back for those few ms (nor into the band)."""
+    from tests.fakes import HA_PREFIX, home_assistant_transport
+    now = datetime.now(UTC).timestamp()
+    silence = (now - 3 * 3600 - 37, now - 2 * 3600 + 11)
+    transport, home = home_assistant_transport(history_days=1, silences=[silence])
+    ha = HomeAssistant("http://ha", "tok", transport)
+    heartbeat = [HA_PREFIX + n for n in ("outdoor_temperature", "humidity", "indoor_temperature", "indoor_humidity", "relative_pressure")]
+    found = await ha.history(heartbeat, silence[0] - 600, silence[1] + 600, heartbeat)
+    for entity in heartbeat[1:]:   # (the first is the station's first change)
+        states = found[entity]
+        i = next(k for k, (_, v) in enumerate(states) if v is None)
+        assert silence[0] < states[i][0] < silence[0] + REPORT_SECONDS, entity        # held a report or two, then none
+        t, v = states[i + 1]
+        frozen = states[i - 1][1]
+        assert t > silence[1] and (v == home.number(entity.removeprefix(HA_PREFIX), t) or v == frozen), entity   # its own, or unchanged
+        assert not (v == frozen and states[i + 2:] and states[i + 2][0] - t <= TOGETHER_SECONDS), entity   # not the old one just before it
+    await ha.close()

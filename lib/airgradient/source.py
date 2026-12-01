@@ -44,7 +44,7 @@ from ..storage.catalogue import BOT, CLOUD, HOME_ASSISTANT
 from ..tls import ssl_context
 from ..timeutil import day_bounds, day_text, local_date, local_epoch, parse_local, to_local, when
 from ..tools import Turn
-from ..warm import Warmer
+from ..warm import Warmer, close_soon
 from . import metrics
 from .metrics import AIR_PANELS, ALL_METRICS, EXTRA, EXTRA_LABELS, EXTRA_UNITS, MARK_LOW, LABELS, METRICS, STORED, normalise, AQI_FROM, particle_aqi, rating, value_of, without_spikes
 from .homeassistant import (ANCHORS, MIN_COMPARED, checked, entity_ids, find_prefix, live as ha_live, minutes as ha_minutes, ranges as ha_ranges,
@@ -98,18 +98,21 @@ class AirGradient(Source):
         """ha: the process's Home Assistant client, shared with the weather station (so a failing Home Assistant is said once), held and
         let go of at close; else one of its own when Home Assistant is set. storage: the bot's file (lib/storage), the station's, shared:
         held, and let go of at close, as the station does; without one the source opens it itself. A constructor that fails lets go of
-        the file before it raises."""
+        the file, and closes its clients, before it raises."""
         self.loc, self.tz = cfg.airgradient_location or "local", cfg.tz   # (the stored readings are kept under this)
         self.token = cfg.airgradient_token
         self.cloud = cfg.airgradient_cloud    # without an account (or with MCP_AIRGRADIENT_SOURCE saying not) the cloud is never asked
         self.link = ("live chart", cfg.airgradient_dashboard) if cfg.airgradient_dashboard else None
-        self.client = httpx.AsyncClient(timeout=15, transport=transport, verify=ssl_context())
-        self.local = LocalSensor(cfg.airgradient_local_url, cloud=self.cloud) if cfg.airgradient_local else None   # the monitor's own server
         storage = storage.held() if storage is not None else Storage(cfg.storage_path, cfg.tz)
+        self.client: httpx.AsyncClient | None = None
+        self.local: LocalSensor | None = None
         try:
+            self.client = httpx.AsyncClient(timeout=15, transport=transport, verify=ssl_context())
+            self.local = LocalSensor(cfg.airgradient_local_url, cloud=self.cloud) if cfg.airgradient_local else None   # the monitor's own server
             self._made(cfg, storage, ha)
-        except BaseException:
+        except BaseException:   # (nothing is left held or open by a sensor that was never made)
             storage.close()
+            close_soon(*(close for close in (self.client and self.client.aclose, self.local and self.local.close) if close))
             raise
 
     def _made(self, cfg: Config, storage: Storage, ha: HomeAssistant | None):
