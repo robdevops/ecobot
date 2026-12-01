@@ -31,25 +31,32 @@ def test_a_sensor_unavailable_in_five_minutes_has_no_range_for_them_and_its_valu
     assert found[M + 300][1:] == (25.0, 25.0)       # back, at M + 400
 
 
-def test_a_value_is_ended_five_minutes_after_the_sensor_last_reported_it_when_that_is_before_the_end():
+def test_a_value_is_ended_hold_seconds_after_the_device_last_changed_anything_when_that_is_before_the_end():
     states = [(M, 20.0)]
-    assert ended(states, M + 600, M + 3600) == [(M, 20.0), (M + 600 + HOLD_SECONDS, None)]   # stopped reporting at M + 600
-    assert ended(states, M + 3500, M + 3600) == states        # still reporting (the same value): held to the end
-    assert ended(states, None, M + 3600) == states            # (a Home Assistant without last_reported can't say)
+    assert ended(states, M + 600, M + 3600) == [(M, 20.0), (M + 600 + HOLD_SECONDS, None)]   # the device's last change at M + 600
+    assert ended(states, M + 3500, M + 3600) == states        # another of its entities changed lately: held to the end
+    assert ended(states, None, M + 3600) == states
     assert ended([(M, 20.0), (M + 60, None)], M, M + 3600) == [(M, 20.0), (M + 60, None)]   # already unavailable
 
 
-async def test_a_sensor_that_stopped_reporting_has_no_ranges_after_it_stopped():
-    rows = [{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0", "last_changed": iso(M - 1000)}]
-
+def station_history(rows_of):
+    """A Home Assistant whose history of each entity asked for is rows_of(entity) (an empty list: none)."""
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/states":
-            return httpx.Response(200, json=[{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0",
-                                              "last_changed": iso(M - 1000), "last_reported": iso(M - 900)}])
-        return httpx.Response(200, json=[rows])
-    home = HomeAssistant("http://ha.local:8123/", "secret", httpx.MockTransport(handler))
-    found = (await home.ranges(M - 1200, M + 3000))["outdoor.temperature"]
-    assert min(found) == M - 900 and max(found) == M - 600   # held for HOLD_SECONDS after its last report (M - 900), then nothing
+            return httpx.Response(200, json=[{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0", "last_changed": iso(M - 1000)}])
+        return httpx.Response(200, json=[r for e in request.url.params["filter_entity_id"].split(",") if (r := rows_of(e))])
+    return HomeAssistant("http://ha.local:8123/", "secret", httpx.MockTransport(handler))
+
+
+async def test_a_steady_reading_of_a_station_still_reporting_is_held_and_one_that_stopped_has_no_ranges_after_it_stopped():
+    temperature = [{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0", "last_changed": iso(M - 1000)}]   # steady
+    pressure = lambda until: [{"entity_id": "sensor.ws2900_absolute_pressure", "state": str(1000 + t // 60 % 3), "last_changed": iso(t)}
+                              for t in range(M - 1200, until, 60)]
+    rows = lambda until: lambda e: temperature if e.endswith("outdoor_temperature") else pressure(until) if e.endswith("absolute_pressure") else []
+    found = (await station_history(rows(M + 3000)).ranges(M - 1200, M + 3000))["outdoor.temperature"]
+    assert max(found) == M + 3000 - 300 and all(v[1:] == (20.0, 20.0) for v in found.values())   # the pressure still changing: held
+    found = (await station_history(rows(M - 900)).ranges(M - 1200, M + 3000))["outdoor.temperature"]
+    assert HOLD_SECONDS == 900 and max(found) == M   # nothing of the station changed after M - 960: held HOLD_SECONDS (to M - 60), then none
 
 
 def test_a_five_minutes_range_is_the_states_changed_to_in_it_and_the_one_held_as_it_began():

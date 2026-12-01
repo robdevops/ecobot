@@ -20,7 +20,7 @@ import httpx
 from ..timeutil import local_epoch
 from .api import EcowittError
 from .hass_history import SECONDS, Series, converted, history, merged
-from .hass_map import ENTITIES, convert, written
+from .hass_map import ENTITIES, HEARTBEAT, convert, entity_ids, written
 from .homeassistant import HomeAssistant, parse_time
 
 log = logging.getLogger(__name__)
@@ -140,7 +140,7 @@ class HomeAssistantAPI:
         stop = (int(hi // width) + 1) * width     # the end of the bucket `hi` falls in: a past bucket is told whole, a present one to now
         out: dict = {}
         for chunk in range(int(lo // width) * width, int(hi // width) * width + 1, CHUNK):
-            found = await self._asked(self.ha.history(list(ids), chunk, min(chunk + CHUNK, stop, now)))
+            found = await self._asked(self.ha.history(list(ids), chunk, min(chunk + CHUNK, stop, now), list(entity_ids(prefix, HEARTBEAT))))
             series = [Series(ids[i], converted(states, ids[i], self.ha.units.get(i))) for i, states in found.items()]
             merged(out, history(series, cycle, chunk, min(chunk + CHUNK, stop) - 1, now))   # (a day's chunk tells buckets the last did not)
         return out

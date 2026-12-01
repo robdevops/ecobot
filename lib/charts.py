@@ -282,21 +282,24 @@ def _dot(ax: Axes, x: float, y: float, colour: str, size: float = 12, edge: floa
     ax.add(z, lambda: ax.canvas.dot(ax.X(x), ax.Y(y), math.sqrt(size), colour, edge, BG))
 
 
+NEAR = 3        # the steps either side of one that tell the spacing around it (runs)
 GAP_TIMES = 4   # a line breaks where two points are more than this many times its usual spacing apart: no readings there
 
 
 def runs(xs: list[float]) -> list[tuple[int, int]]:
     """[(first, past the last)] of each stretch of a line's points drawn joined: it is broken where two points are more than GAP_TIMES
-    apart of both the line's own spacing (the median between its points) and that of the points on either side (so a line whose older
-    readings are hourly and newer ones five-minutely isn't broken where one meets the other), so a time without readings (a sensor
-    offline) is blank, not bridged by a straight line."""
+    apart of both the line's own spacing (the median between its points) and the spacing around them (the wider of the medians of the
+    NEAR steps on each side: a line whose older readings are hourly and newer ones five-minutely isn't broken where one meets the other, and a
+    reading or two alone in a long outage doesn't bridge it), so a time without readings (a sensor offline) is blank, not bridged by a
+    straight line."""
     steps = [b - a for a, b in zip(xs, xs[1:])]
     if not steps:
         return [(0, len(xs))]
     usual = sorted(steps)[len(steps) // 2]
     out, begin = [], 0
     for i, d in enumerate(steps):
-        around = max(steps[i - 1] if i else 0, steps[i + 1] if i + 1 < len(steps) else 0)
+        sides = [sorted(side) for side in (steps[max(0, i - NEAR):i], steps[i + 1:i + 1 + NEAR]) if side]
+        around = max((side[len(side) // 2] for side in sides), default=0)
         if d > GAP_TIMES * usual and d > GAP_TIMES * around:
             out.append((begin, i + 1))
             begin = i + 1

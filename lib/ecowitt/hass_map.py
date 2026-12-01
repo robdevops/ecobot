@@ -59,6 +59,9 @@ ENTITIES = _entities(
 )
 ANCHOR = ENTITIES["outdoor.temperature"].suffix   # the entity the station's name is read from
 NO_RANGE = ("wind.wind_direction",)               # a compass point has no lowest or highest
+# The station's entities read with any of its history (homeassistant.HomeAssistant.history's `device`): one or another of them changes
+# every few minutes while the gateway reports, so a stop is told from a steady reading (rain rate 0, solar 0 at night) asked for alone
+HEARTBEAT = ("outdoor.temperature", "outdoor.humidity", "indoor.temperature", "indoor.humidity", "pressure.relative", "pressure.absolute")
 
 
 # Home Assistant's units -> the bot's, per kind: a factor, or for the temperature a pair of (offset, factor): (value + offset) * factor

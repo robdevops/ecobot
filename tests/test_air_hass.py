@@ -10,7 +10,7 @@ import pytest
 from lib.airgradient import AirGradient
 from lib.airgradient.homeassistant import checked, entity_ids, find_prefix, live, ranges
 from lib.airgradient.metrics import STORED
-from lib.ecowitt.homeassistant import HomeAssistant
+from lib.ecowitt.homeassistant import HOLD_SECONDS, HomeAssistant
 from lib.timeutil import naive_local
 from tests.fakes import air_transport, config
 
@@ -188,19 +188,21 @@ async def test_home_assistants_states_are_the_live_reading_and_are_sampled_like_
     await air.close()
 
 
-def test_a_state_home_assistant_last_heard_of_long_ago_is_not_the_live_reading():
+def test_the_live_reading_is_none_once_home_assistant_has_heard_nothing_of_the_monitor_lately_and_a_steady_state_stays():
     now = 1_793_000_100.0
     iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
     ids = {PREFIX + "voc_index": "voc_index", PREFIX + "nox_index": "nox_index", PREFIX + "pm2_5": "pm2_5"}
-    states = [{**state(PREFIX + "voc_index", 72), "last_updated": iso(now - 7200), "last_reported": iso(now - 30)},   # steady, still reported
-              {**state(PREFIX + "nox_index", 1), "last_updated": iso(now - 7200), "last_reported": iso(now - 3 * 3600)},   # stopped
+    # NOx steady for hours: /api/states serves a last_reported from about when it changed (HA caches a state's JSON), not its last report
+    states = [{**state(PREFIX + "voc_index", 72), "last_updated": iso(now - 60), "last_reported": iso(now - 30)},
+              {**state(PREFIX + "nox_index", 1), "last_updated": iso(now - 3 * 3600), "last_reported": iso(now - 3 * 3600)},
               state(PREFIX + "pm2_5", "unavailable")]
     row = live(states, ids, now)
-    assert set(row) - {"timestamp"} == {STORED["voc_index"][0][0]} and row[STORED["voc_index"][0][0]] == 72.0   # only the one still reported
-    stale = [{**s, "last_reported": iso(now - 3 * 3600)} for s in states[:2]]
-    assert live(stale, ids, now) is None                                                      # all of it old: no reading now
+    assert set(row) - {"timestamp"} == {STORED["voc_index"][0][0], STORED["nox_index"][0][0]}   # the steady one too; not the unavailable
+    assert row["timestamp"] == datetime.fromtimestamp(now - 30, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale = [{**s, "last_reported": iso(now - 3 * 3600), "last_updated": iso(now - 3 * 3600)} for s in states[:2]]
+    assert live(stale, ids, now) is None                                                      # nothing heard of lately: no reading now
     old_ha = [{**state(PREFIX + "voc_index", 72), "last_updated": iso(now - 7200)}, {**state(PREFIX + "nox_index", 1), "last_updated": iso(now - 60)}]
-    assert set(live(old_ha, ids, now)) - {"timestamp"} == {STORED["voc_index"][0][0], STORED["nox_index"][0][0]}   # no last_reported: a steady one stays
+    assert set(live(old_ha, ids, now)) - {"timestamp"} == {STORED["voc_index"][0][0], STORED["nox_index"][0][0]}   # no last_reported
 
 
 async def test_a_reading_of_home_assistants_is_recorded_once_at_its_own_time_not_again_while_it_is_stale(tmp_path, monkeypatch):
@@ -281,5 +283,5 @@ async def test_a_value_that_stopped_reporting_without_going_unavailable_is_not_h
     air = await air_with(tmp_path, Stopped.__call__.__get__(fake))
     await air.import_history()
     minutes = [m["ts"] for m in await air.store.load_minutes(int(now - 3 * 3600) // 60 * 60, int(now)) if "voc_index" in m]
-    assert minutes and max(minutes) < stop + 300 + 60                                                # held HOLD_SECONDS past its last report
+    assert minutes and max(minutes) < stop + HOLD_SECONDS + 60                                       # held HOLD_SECONDS past its last change
     await air.close()

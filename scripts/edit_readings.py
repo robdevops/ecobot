@@ -6,6 +6,12 @@
     python scripts/edit_readings.py co2 --at 2026-10-27T13:25 --apply      # changed to the mean of the readings either side
     python scripts/edit_readings.py co2 --at 2026-10-27T13:25 --set 425 --apply
     python scripts/edit_readings.py co2 --from 2026-10-27T13:00 --to 2026-10-27T14:00 --above 1000   # every one over 1000 then
+    python scripts/edit_readings.py co2 --sensor air --from 2026-11-30T09:00 --to 2026-11-30T14:00 --src home_assistant --delete --apply
+                                                                           # Home Assistant's rows of then taken out (an outage it filled)
+
+--src keeps to the rows of one source (cloud, home_assistant, bot, edited). --delete takes the matched rows out instead of changing
+them: every reading of that sensor at that time and resolution (the row), not only the one named, which only picks the rows (those
+with a value of it); the days are worked out again, and a fetch of that time may fill it again (from a source that has it).
 
 What is matched: the reading at --at, with every other reading that takes in its time (the hourly reading that holds a 5-minute one,
 the minutes inside it: a spike is in each; --res picks one), or those from --from up to --to, over
@@ -34,7 +40,7 @@ from _common import parser  # noqa: E402  (also puts the repo on sys.path)
 from lib.config import data_dir, local_tz  # noqa: E402
 
 from lib.storage import FILE, Storage  # noqa: E402
-from lib.storage.catalogue import BY_NAME, EDITED  # noqa: E402
+from lib.storage.catalogue import BOT, BY_NAME, CLOUD, EDITED, HOME_ASSISTANT  # noqa: E402
 from lib.storage.days import ANY  # noqa: E402
 from lib.storage.schema import q  # noqa: E402
 
@@ -42,6 +48,7 @@ TOP = 10     # with nothing narrowed, how many of the highest are listed
 SHOWN = 50   # the most matches listed (all are changed)
 SERVICE_FILE = Path("/var/lib/private/ecobot") / FILE   # the systemd service's file (StateDirectory=ecobot, with DynamicUser)
 WIDTHS = {"1min": 60, "5min": 300, "30min": 1800, "1hour": 3600}   # the time each resolution's reading covers, those --at takes in
+SOURCES = {"cloud": CLOUD, "home_assistant": HOME_ASSISTANT, "bot": BOT, "edited": EDITED}   # --src
 CONTEXT = 3  # the readings either side of each match shown in a dry run (--context)
 
 
@@ -72,7 +79,8 @@ def _cells(reading: str) -> tuple[str, str, str, str]:
 
 
 def matches(storage: Storage, kind: str, reading: str, start: int | None, end: int | None, above: float | None, below: float | None,
-            top: int | None = None, res: str | None = None, sensor: int | None = None, span: tuple[int, int] | None = None) -> list[tuple]:
+            top: int | None = None, res: str | None = None, sensor: int | None = None, span: tuple[int, int] | None = None,
+            src: int | None = None) -> list[tuple]:
     """(sensor, res, ts, value, lo, hi) of the readings matched, oldest first (the highest first with `top`). span (--at): every
     reading, at each resolution up to an hour, whose time takes in any of [start, end)."""
     v, lo, hi, has = _cells(reading)
@@ -81,7 +89,7 @@ def matches(storage: Storage, kind: str, reading: str, start: int | None, end: i
         width = "CASE res " + " ".join(f"WHEN '{r}' THEN {w}" for r, w in WIDTHS.items()) + " END"
         where.append(f"res IN ({', '.join(repr(r) for r in WIDTHS)}) AND ts < ? AND ts + {width} > ?")
         args += [span[1], span[0]]
-    for sql, value in (("ts >= ?", start), ("ts < ?", end), ("res = ?", res), ("sensor = ?", sensor),
+    for sql, value in (("ts >= ?", start), ("ts < ?", end), ("res = ?", res), ("sensor = ?", sensor), ("src = ?", src),
                        (f"MAX(COALESCE({v}, {hi}), COALESCE({hi}, {v})) > ?", above),
                        (f"MIN(COALESCE({v}, {lo}), COALESCE({lo}, {v})) < ?", below)):
         if value is not None:
@@ -157,6 +165,17 @@ def change(storage: Storage, kind: str, reading: str, values: dict[tuple, float 
             w.touch(sensors[sensor], ANY, ts, ts)
 
 
+def delete(storage: Storage, kind: str, found: list[tuple]):
+    """The matched rows taken out (every reading of each), and their days worked out again: one transaction."""
+    sensors = {s.id: s for s in storage.sensors.all()}
+    rows = {(sensor, res, ts) for sensor, res, ts, *_ in found}
+    with storage.writer.transaction() as w:
+        w.db.executemany(f"DELETE FROM {kind} WHERE sensor = ? AND res = ? AND ts = ?", sorted(rows))
+        w.db.executemany("DELETE FROM extra WHERE sensor = ? AND res = ? AND ts = ?", sorted(rows))
+        for sensor, _, ts in rows:
+            w.touch(sensors[sensor], ANY, ts, ts)
+
+
 def listing(storage: Storage | None) -> list[str]:
     """The readings' names by kind of sensor, with the sensors the file has of each kind, by the name --sensor takes (none: a kind it
     holds nothing of yet)."""
@@ -203,7 +222,9 @@ if __name__ == "__main__":
     ap.add_argument("--below", type=float, help="only readings (or their band's low) under this")
     ap.add_argument("--sensor", help="only this sensor, by the name --list gives it: outdoor, indoor, air ... (default: every one of the kind)")
     ap.add_argument("--res", help="only this resolution: 1min, 5min, 30min, 1hour, 4hour, 1day")
+    ap.add_argument("--src", choices=sorted(SOURCES), help="only the rows of this source")
     ap.add_argument("--set", type=float, dest="value", help="the value to give them (default: the mean of the readings either side)")
+    ap.add_argument("--delete", action="store_true", help="take the matched rows out (every reading of each) instead of changing them")
     ap.add_argument("--context", type=int, default=CONTEXT, help=f"readings shown either side of each match (default {CONTEXT})")
     ap.add_argument("--apply", action="store_true", help="make the change (without it: a dry run)")
     ap.add_argument("--file", type=Path, default=default_file(),
@@ -219,6 +240,8 @@ if __name__ == "__main__":
         ap.error("name a reading (--list shows them)")
     if not args.file.exists():
         raise SystemExit(f"{args.file}: not found" + (" (or not readable by this user: try sudo)" if args.file == SERVICE_FILE else ""))
+    if args.delete and args.value is not None:
+        raise SystemExit("--delete takes the rows out: --set has nothing to set")
     if args.at and (args.start or args.end):
         raise SystemExit("--at is one time: give it, or --from/--to, not both")
     tz = local_tz()
@@ -237,12 +260,22 @@ if __name__ == "__main__":
                 raise SystemExit(f"no {kind} sensor called {args.sensor!r} in the file (--list shows them)")
         span = at_span(storage, kind, args.reading, at, sensor) if at is not None else None
         found = [] if at is not None and span is None else matches(storage, kind, args.reading, start, end, args.above, args.below,
-                                                                   None if narrowed else TOP, args.res, sensor, span)
+                                                                   None if narrowed else TOP, args.res, sensor, span,
+                                                                   SOURCES.get(args.src))
         if not narrowed:
             print(f"The {TOP} highest {args.reading} readings (pick one with --at to change it):")
             show(storage, found, tz)
         elif not found:
             print("Nothing matches." + (" (--at needs the reading's own time: 13:25, not 13:27)" if args.at else ""))
+        elif args.delete:
+            gone = {(sensor, res, ts): None for sensor, res, ts, *_ in found}
+            if not args.apply:
+                print(f"Dry run: {len(found)} row(s) with a {args.reading} reading would be taken out, every reading of each, marked >> "
+                      f"among the {args.context} either side (add --apply to take them out):")
+            else:
+                delete(storage, kind, found)
+                print(f"Took out {len(found)} row(s), and worked their days out again:")
+            show(storage, around(storage, kind, args.reading, found, args.context), tz, gone)
         else:
             values = new_values(storage, kind, args.reading, found, args.value)
             if not args.apply:

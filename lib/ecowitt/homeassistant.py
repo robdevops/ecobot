@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from ..netenv import local_name_hint
 from ..series import derives_range
 from ..tls import ssl_context
-from .hass_map import ANCHOR, ENTITIES, NO_RANGE, convert, entity_ids
+from .hass_map import ANCHOR, ENTITIES, HEARTBEAT, NO_RANGE, convert, entity_ids
 from .live import BUCKET
 
 log = logging.getLogger(__name__)
@@ -40,9 +40,10 @@ def parse_time(text: str) -> float:
 
 
 GONE = ("unavailable", "unknown")   # the states Home Assistant gives a sensor it has no reading of: the value before them ends there
-HOLD_SECONDS = 300   # how long a value holds past the last time the sensor reported it (its last_reported) once it stops: five reports of
-                     # the AirGradient integration (it reads the monitor every minute) and five to nineteen of the Ecowitt gateway (every
-                     # 16 to 60 s), so a missed report or two isn't an outage; and one 5-minute bucket, so a stop shows in the next one
+HOLD_SECONDS = 900   # how long a value holds past the device's last change of any of its entities, once none of them changes: a working
+                     # device (the AirGradient monitor, the Ecowitt gateway) changes one or another of them every minute or few (temperature,
+                     # humidity, CO2, pressure ...), with room to spare for a still night; one of its entities alone may rightly stay the
+                     # same for hours (NOx 1, rain rate 0), and is held while the others change
 
 
 def states_of(rows: list[dict]) -> list[tuple[float, float | None]]:
@@ -63,21 +64,13 @@ def states_of(rows: list[dict]) -> list[tuple[float, float | None]]:
     return sorted(out, key=lambda s: s[0])
 
 
-def reported(state: dict | None) -> float | None:
-    """When Home Assistant last heard this entity's sensor report (its `last_reported`, which moves on every report, even of the same
-    value; Home Assistant before 2024.3 has none): None when it isn't known."""
-    try:
-        return parse_time(state["last_reported"]) if state and state.get("last_reported") else None
-    except (TypeError, ValueError):
-        return None
-
-
-def ended(states: list[tuple[float, float | None]], last_reported: float | None, end: float) -> list[tuple[float, float | None]]:
-    """These states with the last value ended (a None) HOLD_SECONDS after the sensor last reported, when that is before `end`: a sensor that
-    stops reporting without Home Assistant marking it unavailable keeps its last state there, which is not a reading of the time after."""
-    if not states or states[-1][1] is None or last_reported is None:
+def ended(states: list[tuple[float, float | None]], heard: float | None, end: float) -> list[tuple[float, float | None]]:
+    """These states with the last value ended (a None) HOLD_SECONDS after `heard`, the device's last change of any entity of it, when that
+    is before `end`: a device that stops reporting without Home Assistant marking it unavailable keeps its entities' last states there,
+    which are not readings of the time after."""
+    if not states or states[-1][1] is None or heard is None:
         return states
-    stop = max(last_reported, states[-1][0]) + HOLD_SECONDS
+    stop = max(heard, states[-1][0]) + HOLD_SECONDS
     return [*states, (stop, None)] if stop < end else states
 
 
@@ -190,24 +183,26 @@ class HomeAssistant:
                 raise LookupError("Home Assistant has no sensor ending in _" + ANCHOR + " (is the Ecowitt integration set up?)")
         return self.prefix
 
-    async def history(self, ids: list[str], start: float, end: float) -> dict[str, list[tuple[float, float | None]]]:
+    async def history(self, ids: list[str], start: float, end: float,
+                      device: list[str] | None = None) -> dict[str, list[tuple[float, float | None]]]:
         """{entity id: [(when, value)]} for these entities between two epochs, each oldest first, as Home Assistant recorded them: a state
         only when it changed, the one held at `start` first; None from when it was unavailable. A value is not held past HOLD_SECONDS
-        after the sensor last reported (`ended`, from its state now). An entity it has no states for is left out."""
+        after the last change of any of these entities or of `device`'s (the rest of their device's, read with them so that a steady
+        reading asked for alone, rain rate 0 or solar 0 at night, isn't taken for a stop: `ended`). An entity it has no states for is
+        left out."""
         when = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-        found = await self._get(f"/api/history/period/{when(start)}", end_time=when(end), filter_entity_id=",".join(ids),
+        found = await self._get(f"/api/history/period/{when(start)}", end_time=when(end), filter_entity_id=",".join(dict.fromkeys([*ids, *(device or ())])),
                                 minimal_response="", no_attributes="")
-        out = {}
+        out, heard = {}, None
         for rows in found:
-            if rows and (entity := rows[0].get("entity_id")) in ids and (states := states_of(rows)):
-                out[entity] = states
-        if any(s[-1][1] is not None and s[-1][0] + HOLD_SECONDS < end for s in out.values()):   # perhaps one that stopped reporting
-            try:
-                now = {s.get("entity_id"): s for s in await self.states() if isinstance(s, dict)}
-            except (httpx.HTTPError, ValueError, TypeError):
-                now = {}   # (the live poll says it fails; the history is told as recorded)
-            out = {entity: ended(states, reported(now.get(entity)), end) for entity, states in out.items()}
-        return out
+            if rows and (entity := rows[0].get("entity_id")) in {*ids, *(device or ())} and (states := states_of(rows)):
+                heard = states[-1][0] if heard is None else max(heard, states[-1][0])
+                if entity in ids:
+                    out[entity] = states
+        # Home Assistant records a state only when it changes, so its history can't tell a steady value from a device that stopped
+        # reporting (nor can its states: their `last_reported`, as /api/states serves it, isn't moved by a report of the same value).
+        # A working device changes one entity or another every minute or two: once none has for HOLD_SECONDS, it has stopped.
+        return {entity: ended(states, heard, end) for entity, states in out.items()}
 
     async def ranges(self, start: float, end: float | None = None) -> dict[str, dict[int, tuple[int, float, float]]]:
         """{series: {5-minute mark: (readings, lowest, highest)}} for the readings Home Assistant kept from `start` to `end` (epoch seconds;
@@ -215,7 +210,7 @@ class HomeAssistant:
         end = time.time() if end is None else end
         names = entity_ids(await self.station(), RANGE_SERIES)
         out = {}
-        for entity, states in (await self.history(list(names), start - BUCKET, end)).items():
+        for entity, states in (await self.history(list(names), start - BUCKET, end, list(entity_ids(self.prefix, HEARTBEAT)))).items():
             e = names[entity]
             converted = [(t, None if v is None else round(convert(v, e.kind, self.units.get(entity), e.scale), 6)) for t, v in states]
             if found := ranges_of(converted, start, end):
