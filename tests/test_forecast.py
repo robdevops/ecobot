@@ -4,7 +4,8 @@ import httpx
 import pytest
 
 from lib.forecast import Forecast
-from lib.forecast.source import WMO, day_label, describe_day, temps
+from lib.forecast import source
+from lib.forecast.source import FLOOR_LADDER, SPREAD, WMO, amount_text, day_label, describe_day, floor_mm, quantile, rounded_mm, temps
 from tests.fakes import TZ, config
 from tests.test_pollen import started
 
@@ -158,3 +159,122 @@ async def test_when_the_ensemble_is_down_the_forecast_still_works_with_open_mete
     await started(forecast)
     assert forecast.lines()[0] == "Today: 🌧️ Rain. 11–16°C, 40% chance of rain"
     await forecast.close()
+
+
+SHOWERS = {"summary": "🌦️ Showers.", "min_c": 19, "max_c": 23}
+
+
+def test_a_heavy_day_gives_its_total_called_heavy_with_the_chance():
+    assert describe_day({**SHOWERS, "rain_mm": 40.3, "rain_1mm_pct": 100, "rain_chance_pct": 100}) == \
+        "🌦️ Showers. 19–23°C, heavy: ~40 mm (≥1 at 100%)"   # (no spread: no floor, no range)
+
+
+def test_a_showery_day_gives_its_total_to_the_half_millimetre():
+    assert describe_day({**SHOWERS, "rain_mm": 3.2, "rain_1mm_pct": 80}) == "🌦️ Showers. 19–23°C, ~3 mm (≥1 at 80%)"
+    assert amount_text({"rain_mm": 3.3}) == "~3.5 mm"
+
+
+def test_a_drizzle_day_is_under_1_mm_and_a_dry_day_has_no_amount():
+    assert describe_day({**SHOWERS, "rain_mm": 0.6, "rain_1mm_pct": 10}) == "🌦️ Showers. 19–23°C, under 1 mm (10% chance of at least 1 mm)"
+    assert describe_day({**SHOWERS, "rain_mm": 0.6, "rain_1mm_pct": 0}) == "🌦️ Showers. 19–23°C, 0% chance of at least 1 mm"
+    assert describe_day({**SHOWERS, "rain_mm": 0.0, "rain_1mm_pct": 0}) == "🌦️ Showers. 19–23°C, 0% chance of at least 1 mm"
+    assert describe_day({**SHOWERS, "rain_mm": 0.1, "rain_1mm_pct": 5}) == "🌦️ Showers. 19–23°C, 5% chance of at least 1 mm"
+
+
+def test_a_day_without_a_total_keeps_the_old_wording():
+    assert describe_day({**SHOWERS, "rain_1mm_pct": 100}) == "🌦️ Showers. 19–23°C, 100% chance of at least 1 mm"
+    assert describe_day({**SHOWERS, "rain_mm": None, "rain_chance_pct": 60}) == "🌦️ Showers. 19–23°C, 60% chance of rain"
+
+
+def test_a_total_with_no_chance_stands_alone():
+    assert describe_day({**SHOWERS, "rain_mm": 12.4}) == "🌦️ Showers. 19–23°C, ~12 mm"
+
+
+def test_the_ensemble_spread_is_a_range_when_it_is_wider_than_the_rounding():
+    day = {**SHOWERS, "rain_mm": 6, "rain_mm_lo": 0.2, "rain_mm_hi": 14, "rain_1mm_pct": 90}
+    assert describe_day(day) == "🌦️ Showers. 19–23°C, ~6 mm (0–14 likely; ≥1 at 90%)"
+    assert amount_text({"rain_mm": 8, "rain_mm_lo": 7.6, "rain_mm_hi": 8.4}) == "~8 mm"                 # the same once rounded
+    assert amount_text({"rain_mm": 6, "rain_mm_lo": 0.2, "rain_mm_hi": 14}) == "~6 mm (0–14 likely)"
+    assert amount_text({"rain_mm": 50, "rain_mm_lo": 2, "rain_mm_hi": 30}) == "heavy: ~50 mm (2–50 likely)"   # the total is inside it
+
+
+def test_rain_is_rounded_to_half_a_millimetre_under_5_a_millimetre_under_20_and_5_mm_from_20():
+    assert [rounded_mm(x) for x in (1.24, 1.25, 4.74, 4.75, 5.4, 5.5, 19.4, 19.5, 22.4, 22.5, 41, 47.6)] == \
+        [1.0, 1.5, 4.5, 5.0, 5.0, 6.0, 19.0, 20.0, 20.0, 25.0, 40, 50]
+    assert [amount_text({"rain_mm": x}) for x in (0.99, 1, 29.9, 27.4)] == ["under 1 mm", "~1 mm", "heavy: ~30 mm", "~25 mm"]
+
+
+def test_the_quantile_is_interpolated():
+    assert quantile([0, 10], 0.5) == 5 and quantile([3], 0.9) == 3 and quantile([4, 0, 2, 8, 6], 0.25) == 2
+
+
+async def test_the_total_and_the_spread_are_kept_from_open_meteo_and_the_ensemble(tmp_path):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        today = datetime.now(TZ).date()
+        if request.url.host.startswith("ensemble"):
+            return httpx.Response(200, json=ensemble_body({0: [10.0, 20.0, 30.0, 60.0, 40.0]}))
+        calls.append(request.url.params["daily"])
+        return httpx.Response(200, json={"daily": {"time": [str(today)], "temperature_2m_min": [19], "temperature_2m_max": [23],
+                                                   "precipitation_probability_max": [90], "precipitation_sum": [40.3], "weather_code": [80]}})
+    forecast = Forecast(config(tmp_path, forecast=True, forecast_lat=-37.8, forecast_lon=144.9), None, httpx.MockTransport(handler))
+    forecast.now = lambda: datetime.combine(datetime.now(TZ).date(), dtime(12, 0))
+    await started(forecast)
+    assert "precipitation_sum" in calls[0]
+    assert forecast.lines(1)[0].endswith("🌦️ Showers. 19–23°C, heavy: ~40 mm (14–50 likely; ≥10 at 90%)")
+    await forecast.close()
+
+
+def lo_hi(mm, lo, hi, pct=100):
+    return {**SHOWERS, "rain_mm": mm, "rain_mm_lo": lo, "rain_mm_hi": hi, "rain_1mm_pct": pct}
+
+
+def test_a_wet_day_states_its_range_and_a_floor():
+    line = describe_day(lo_hi(40.3, 15.2, 62))
+    assert line == "🌦️ Showers. 19–23°C, heavy: ~40 mm (15–60 likely; ≥15 at 90%)"
+    assert "chance of at least 1 mm" not in line
+    assert amount_text(lo_hi(95, 52, 130)) == "heavy: ~95 mm (50–130 likely; ≥50 at 90%)"
+    assert describe_day(lo_hi(12, 6.4, 20)).endswith("~12 mm (6–20 likely; ≥5 at 90%)")
+    assert floor_mm(lo_hi(40.3, 15.2, 62)) == 15 and floor_mm(lo_hi(12, 6.4, 20)) == 5
+
+
+def test_a_showery_day_and_a_day_without_spread_or_ensemble_keep_the_old_wording():
+    assert describe_day(lo_hi(3.2, 1.0, 3.5, 80)) == "🌦️ Showers. 19–23°C, ~3 mm (1–3.5 likely; ≥1 at 80%)"
+    assert floor_mm(lo_hi(3.2, 1.0, 3.5, 80)) is None and floor_mm(lo_hi(3.2, 1.9, 3.5, 80)) is None
+    assert floor_mm({**SHOWERS, "rain_mm": 40.3, "rain_1mm_pct": 100}) is None                       # no spread
+    assert floor_mm({**SHOWERS, "rain_mm": 40.3, "rain_mm_lo": 15.2, "rain_mm_hi": 62}) is None      # no ensemble chance
+    assert floor_mm(lo_hi(None, 15, 62)) is None and floor_mm(lo_hi(0.0, 0, 0, 0)) is None
+    assert describe_day(lo_hi(0.6, 0, 1, 10)).endswith("under 1 mm (10% chance of at least 1 mm)")
+
+
+def test_the_floor_never_reaches_the_rounded_total():
+    assert floor_mm(lo_hi(5, 5.2, 9)) is None                 # the floor would equal the total
+    assert floor_mm(lo_hi(4.6, 5.2, 9)) is None               # (lo above the total: the total stays)
+    assert floor_mm(lo_hi(6, 5.2, 9)) == 5
+    assert describe_day(lo_hi(5, 5.2, 9)).endswith("~5 mm (5–9 likely; ≥1 at 100%)")
+
+
+def test_the_floor_is_the_ladder_step_at_or_below_the_quantile():
+    table = [(1.9, None), (2, 2), (2.9, 2), (3, 3), (4.9, 3), (5, 5), (9.9, 5), (10, 10), (14.9, 10), (15.2, 15), (19.9, 15), (20, 20),
+             (29.9, 25), (30, 30), (45, 40), (52, 50), (80, 75), (120, 100), (250, 100)]
+    assert FLOOR_LADDER == (2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100)
+    for lo, want in table:
+        assert floor_mm(lo_hi(500, lo, 600)) == want, lo
+
+
+def test_a_floor_above_1_mm_comes_with_at_least_90_percent_of_the_runs_at_1_mm():
+    """A 10th percentile above 1 mm puts 90% or more of the members at 1 mm or more: the ensemble's chance is then 90% or 95% or 100%."""
+    members = [2.1, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0, 9.0, 12.0, 20.0]
+    lo = quantile(members, SPREAD[0])
+    chance = 5 * round(100 * sum(m >= 1.0 for m in members) / len(members) / 5)
+    assert lo > 1 and chance >= 100 * (1 - SPREAD[0])
+    day = lo_hi(12, lo, 20, chance)
+    assert floor_mm(day) == 2 and "≥2 at 90%" in describe_day(day)
+
+
+def test_the_percentage_of_the_floor_follows_the_spread(monkeypatch):
+    monkeypatch.setattr(source, "SPREAD", (0.2, 0.8))
+    assert describe_day(lo_hi(40.3, 15.2, 62)) == "🌦️ Showers. 19–23°C, heavy: ~40 mm (15–60 likely; ≥15 at 80%)"
+    monkeypatch.setattr(source, "SPREAD", (0.05, 0.95))
+    assert describe_day(lo_hi(40.3, 15.2, 62)).endswith("≥15 at 95%)")

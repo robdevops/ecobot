@@ -1,6 +1,6 @@
-"""Home Assistant's recorded states ([(when, value)], oldest first, as client.states_of reads them) told as the bot's stretches of time,
+"""Home Assistant's recorded states ([(when, value)], oldest first, as client.states_of reads them) told as ecobot-mcp's stretches of time,
 for either device: `rollup` cuts them into buckets on the clock (a value, the lowest and the highest of each), `ranges_of` into the
-5-minute stretches centred on each mark that the bands of the bot's 5-minute readings are kept for.
+5-minute stretches centred on each mark that the bands of ecobot-mcp's 5-minute readings are kept for.
 
 A value holds until the next; a None is no value (the sensor was unavailable, or its device had stopped reporting: client.cut), so a
 time without one has no bucket and no range, rather than the value before it carried through.

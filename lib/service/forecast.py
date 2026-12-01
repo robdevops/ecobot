@@ -3,11 +3,11 @@ period in words that look ahead ("tomorrow", "next 3 days", "this weekend"), rea
 measured, and refuses the future by pointing to this tool.
 
 The answer is today's weather_forecast's, in the service's shape: the same `lines` (lib/forecast/source.py day_label and describe_day),
-each day's figures in `days`, `place`, `source` and `fetched_at`, and `text`, the bot's forecast section ("Forecast (Melbourne,
+each day's figures in `days`, `place`, `source` and `fetched_at`, and `text`, the forecast section ("Forecast (Melbourne,
 6:00pm)" and a bullet per line, the old lib/report.py's report and lookup) written here so a client can send it as it is.
 Request `_meta` `fetch: false` answers from the forecast held, fetching nothing (the report's `cached`).
 
-`section` writes a heading and bullets as the bot does for the sources that bring their own lines (pollen.py uses it too), and
+`section` writes a heading and bullets for the sources that bring their own lines (pollen.py uses it too), and
 `held_days` and `day_lines` are what outlook.py reads the forecast with.
 """
 
@@ -15,7 +15,7 @@ import logging
 import re
 from datetime import date, datetime, time, timedelta, tzinfo
 
-from ..forecast.source import SOURCE, day_label, describe_day
+from ..forecast.source import SOURCE, day_label, describe_day, floor_mm
 from ..periods_text import NUMBER_WORDS, WEEKDAY_NAMES, Period, PeriodError, read_period as read_past
 from ..timeutil import clock_text, day_text, to_local
 from .common import Refusal, ServiceTool, answer, iso
@@ -23,7 +23,7 @@ from .common import Refusal, ServiceTool, answer, iso
 log = logging.getLogger(__name__)
 
 DEFAULT = "the next 7 days"   # weather_forecast's default: today and the six days after it
-HEADING = "Forecast"          # the bot's heading for it (the old lib/report.py SECTIONS)
+HEADING = "Forecast"          # the heading for it (the old lib/report.py SECTIONS)
 NO_FORECAST = "No forecast is available right now."   # (weather_forecast's own words)
 FOR_WHAT_WAS = "summary (or days, for days ranked or counted)"
 
@@ -159,13 +159,15 @@ def day_lines(days: list[dict], today: date) -> list[str]:
 
 
 def day_figures(d: dict) -> dict:
-    """A day of the forecast as figures: {date, min, max, summary, rain_chance, rain_1mm_pct} (°C and %; None where it has none)."""
+    """A day of the forecast as figures: {date, min, max, summary, rain_chance, rain_1mm_pct, rain_mm, rain_mm_low, rain_mm_high,
+    rain_mm_floor} (°C, % and mm; None where it has none; the floor is the ladder step the line states, source.py floor_mm)."""
     return {"date": d["date"].isoformat(), "min": d.get("min_c"), "max": d.get("max_c"), "summary": d.get("summary") or None,
-            "rain_chance": d.get("rain_chance_pct"), "rain_1mm_pct": d.get("rain_1mm_pct")}
+            "rain_chance": d.get("rain_chance_pct"), "rain_1mm_pct": d.get("rain_1mm_pct"), "rain_mm": d.get("rain_mm"),
+            "rain_mm_low": d.get("rain_mm_lo"), "rain_mm_high": d.get("rain_mm_hi"), "rain_mm_floor": floor_mm(d)}
 
 
 def section(heading: str, lines: list[str], *, place: str | None, fetched_at: float | None, tz: tzinfo, today: date) -> str:
-    """A source's lines as the bot wrote them in the report and alone (the old lib/report.py _heading, _own_lines): "Forecast (Melbourne,
+    """A source's lines as written in the report and alone (the old lib/report.py _heading, _own_lines): "Forecast (Melbourne,
     6:00pm)", the place and the time it was fetched (with its day when that isn't `today`), then "• " and each line."""
     stamp = None
     if fetched_at:
@@ -178,7 +180,7 @@ def section(heading: str, lines: list[str], *, place: str | None, fetched_at: fl
 # ---------- the tool ----------
 DESCRIPTION = (
     "The weather forecast (Open-Meteo) for the station's place: today and the days ahead, each day's summary with its emoji, its lowest "
-    "and highest temperature and the chance of at least 1 mm of rain. For \"what's tomorrow like\": {\"period\": \"tomorrow\"}; \"the "
+    "and highest temperature, the day's rain as \"~17 mm (9–25 likely; ≥5 at 90%)\" (total, likely range, the amount at least so likely; a showery day \"≥1 at 80%\"; \"under 1 mm\"; none when dry), else the chance of at least 1 mm. For \"what's tomorrow like\": {\"period\": \"tomorrow\"}; \"the "
     "forecast for the weekend\": {\"period\": \"this weekend\"}; \"will it rain this week\", \"forecast\": {} (the next 7 days). A "
     "report (\"report\", \"status\", \"sitrep\") is current, forecast {\"period\": \"next 3 days\"} and pollen, called together.\n"
     "Not for: the next few hours from the station's own readings (\"will it rain soon\", \"do I need an umbrella\": outlook); what was "
@@ -186,8 +188,7 @@ DESCRIPTION = (
     "ranked or counted). Only what is ahead is forecast.\n"
     "Result: `period` (how the words were read, with the dates); `text`, the whole answer for the person, ready to send; `lines`, one a "
     "day, emoji included: copy them as they are, with the place in parentheses after the heading, e.g. Forecast (Melbourne); `days`, "
-    "each day's figures (min and max °C, rain_chance: Open-Meteo's chance of rain, rain_1mm_pct: the chance of at least 1 mm, the one "
-    "the lines give when there is one); `place`, `fetched_at`; `note` when the forecast doesn't reach the end of the period.")
+    "each day's figures (min and max °C, rain_chance: Open-Meteo's, rain_1mm_pct: the chance of at least 1 mm; rain_mm: the day's total, rain_mm_low, rain_mm_high: the likely range; rain_mm_floor: the floor the line states, or null); `place`, `fetched_at`; `note` when the forecast ends before the period does.")
 PARAMETERS = {"type": "object", "properties": {"period": {
     "type": "string",
     "description": "The days ahead in the person's own words, passed on unchanged: today, tomorrow, the day after tomorrow, next N days "

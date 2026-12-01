@@ -124,14 +124,14 @@ def test_run_as_root_it_changes_no_ones_owner_or_mode(tmp_path):
 
 
 def test_it_needs_no_library_beyond_pythons_own_so_runs_under_the_systems_python(tmp_path):
-    """sudo python3 is the system's Python, without the bot's libraries: a change, with its day figures worked out again, needs none."""
+    """sudo python3 is the system's Python, without the servers' libraries: a change, with its day figures worked out again, needs none."""
     import subprocess
     root = Path(__file__).resolve().parent.parent
     s = Storage(tmp_path / "ecobot.sqlite", TZ)
     with s.writer.transaction() as w:
         w.put(w.air_sensor("42"), "5min", [{"ts": BASE + 300 * i, "co2": 1604.9 if i == 161 else 418.0} for i in range(288)])
     s.close()
-    blocked = "httpx", "openai", "telegram", "PIL", "dateutil"
+    blocked = "httpx", "PIL", "dateutil"
     code = (f"import sys; sys.modules.update(dict.fromkeys({blocked!r})); sys.path.insert(0, {str(root / 'scripts')!r}); sys.argv = ['edit_readings.py', 'co2', '--at', "
             f"'2026-10-27T13:25:00+11:00', '--apply', '--file', {str(tmp_path / 'ecobot.sqlite')!r}]; import runpy; "
             f"runpy.run_path({str(root / 'scripts' / 'edit_readings.py')!r}, run_name='__main__')")
@@ -162,12 +162,12 @@ def test_a_sources_rows_of_a_time_are_taken_out_and_the_days_follow(storage):
     held = [{"ts": BASE + 86400 + 300 * i, "co2": 900.0, "pm2_5": 7.0} for i in range(12)]   # an outage Home Assistant filled with one value
     with storage.writer.transaction() as w:
         w.put(w.air_sensor("42"), "5min", held, HOME_ASSISTANT)
-        w.put(w.air_sensor("42"), "5min", [{"ts": BASE + 86400 + 3600, "co2": 410.0, "pm2_5": 3.0}], BOT)   # the bot's own after it
+        w.put(w.air_sensor("42"), "5min", [{"ts": BASE + 86400 + 3600, "co2": 410.0, "pm2_5": 3.0}], BOT)   # ecobot-mcp's own after it
     found = edit_readings.matches(storage, "air", "co2", BASE, BASE + 3 * 86400, None, None, src=edit_readings.SOURCES["home_assistant"])
     assert [f[2] for f in found] == [r["ts"] for r in held]                          # Home Assistant's alone
     assert storage.read_now(lambda r: r.days("air", [1], DAY.replace(day=28), DAY.replace(day=28)))[1].hi["co2"][0] == 900.0
     edit_readings.delete(storage, "air", found)
     rows = storage.read_now(lambda r: r.rows("air", [1], "5min", BASE + 86400, BASE + 2 * 86400))[1]
-    assert list(rows.ts) == [BASE + 86400 + 3600] and rows.values["pm2_5"] == [3.0]   # every reading of those rows gone; the bot's stays
+    assert list(rows.ts) == [BASE + 86400 + 3600] and rows.values["pm2_5"] == [3.0]   # every reading of those rows gone; ecobot-mcp's stays
     assert storage.read_now(lambda r: r.days("air", [1], DAY.replace(day=28), DAY.replace(day=28)))[1].hi["co2"][0] == 410.0
     assert co2(storage, SPIKE)[0] == 1604.9                                          # the other day's as it was

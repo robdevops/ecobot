@@ -68,7 +68,7 @@
         }
       ]
     },
-    "note": "both readings drawn, a panel each (the bot once drew only temperature); no period: a chart's default, the last 24 hours"
+    "note": "both readings drawn, a panel each (an early client once drew only temperature); no period: a chart's default, the last 24 hours"
   },
   "humidity-chart": {
     "tools": [
@@ -86,7 +86,7 @@
         }
       }
     },
-    "note": "the lowest and highest of a period are summary's; only humidity (the bot once charted temperature)"
+    "note": "the lowest and highest of a period are summary's; only humidity (an early client once charted temperature)"
   },
   "pressure-rain-correlation": {
     "tools": [
@@ -290,7 +290,7 @@
         }
       }
     },
-    "note": "4 months, passed as said (the bot once read it as 7 days)"
+    "note": "4 months, passed as said (an early client once read it as 7 days)"
   },
   "chart-indoors": {
     "tools": [
@@ -380,7 +380,7 @@
         }
       }
     },
-    "note": "3m is 3 months (the bot once read it as 3 days)"
+    "note": "3m is 3 months (an early client once read it as 3 days)"
   },
   "hottest-weekends": {
     "tools": [
@@ -528,7 +528,7 @@
       "relate",
       "scan"
     ],
-    "note": "\"metrics\" alone is what is measured (about; the bot answered it from its prompt) or the metrics now (current): a plain client with only the tool list may read it either way, and both answer it (the first live run called current {}); never a period's history"
+    "note": "\"metrics\" alone is what is measured (about; an early client answered it from its prompt) or the metrics now (current): a plain client with only the tool list may read it either way, and both answer it (the first live run called current {}); never a period's history"
   },
   "most-rain-days-jja": {
     "tools": [
@@ -806,7 +806,7 @@
         }
       }
     },
-    "note": "asked on a Tuesday: last Tuesday's figures, or today's report (current, forecast \"today\", pollen: the report as the tool descriptions give it, so pollen is no longer refused). The bot's case kept its own fast path (wants_report) from taking it as the bare report; a plain client has no fast path, and Tuesday is today"
+    "note": "asked on a Tuesday: last Tuesday's figures, or today's report (current, forecast \"today\", pollen: the report as the tool descriptions give it, so pollen is no longer refused). An early client's fast path took it as the bare report; a plain client has no fast path, and Tuesday is today"
   },
   "air-quality-vs-rain": {
     "tools": [
@@ -1087,7 +1087,7 @@
         }
       }
     },
-    "note": "the bot's Rain chart button, asked in words"
+    "note": "the old Rain chart button, asked in words"
   },
   "button-humidity-chart": {
     "tools": [
@@ -1111,7 +1111,7 @@
         }
       }
     },
-    "note": "the bot's Humidity chart button, asked in words"
+    "note": "the old Humidity chart button, asked in words"
   },
   "button-aq-all-week": {
     "tools": [
@@ -1135,7 +1135,7 @@
         }
       }
     },
-    "note": "the bot's AQ all week button: the air sensor's set over the week"
+    "note": "the old AQ all week button: the air sensor's set over the week"
   },
   "weather-now-everything": {
     "tools": [
@@ -1183,6 +1183,34 @@
     },
     "note": "the forecast, not the station's own read of the next few hours"
   },
+  "forecast-volume-friday": {
+    "tools": [
+      "forecast"
+    ],
+    "not_tools": [
+      "outlook",
+      "readings"
+    ],
+    "args": {
+      "forecast": {
+        "period": {
+          "regex": "(?i)^(this )?(fri|friday)$",
+          "e.g.": "Friday"
+        }
+      }
+    },
+    "note": "a volume question about a future day: the forecast's rain total (~N mm), not the station's gauge"
+  },
+  "forecast-volume-week": {
+    "tools": [
+      "forecast"
+    ],
+    "not_tools": [
+      "outlook",
+      "readings"
+    ],
+    "note": "the forecast's rain totals for the days ahead"
+  },
   "philosophical-weather": {
     "not_tools": [
       "summary",
@@ -1205,7 +1233,7 @@
       "forecast",
       "pollen"
     ],
-    "note": "a chat reply, not a request (the bot once answered it with the temperatures)"
+    "note": "a chat reply, not a request (an early client once answered it with the temperatures)"
   },
   "how-cold-is-it": {
     "tools": [
@@ -1987,6 +2015,188 @@
     },
     "note": "the AirGradient's own humidity is air.humidity; both sensors on one chart"
   },
+  "overlay-two-sensors-inverted-axis": {
+    "tools": [
+      "summary"
+    ],
+    "args": {
+      "summary": [
+        {
+          "readings": {
+            "reads": [
+              "outdoor.temperature",
+              "air.temperature",
+              "outdoor.humidity",
+              "air.humidity"
+            ]
+          },
+          "layout": "two_axes",
+          "invert_second_axis": true,
+          "chart": true
+        },
+        {
+          "chart_readings": {
+            "reads": [
+              "outdoor.temperature",
+              "air.temperature",
+              "outdoor.humidity",
+              "air.humidity"
+            ]
+          },
+          "layout": "two_axes",
+          "invert_second_axis": true,
+          "chart": true
+        }
+      ]
+    },
+    "note": "four readings in ONE call, layout two_axes, the right scale (humidity) inverted: not a call or a panel per pair"
+  },
+  "second-axis-no-chart-word": {
+    "tools": [
+      "summary"
+    ],
+    "args": {
+      "summary": [
+        {
+          "readings": {
+            "reads": [
+              "outdoor.temperature",
+              "outdoor.humidity"
+            ]
+          },
+          "layout": "two_axes",
+          "chart": true
+        },
+        {
+          "chart_readings": {
+            "reads": [
+              "outdoor.temperature",
+              "outdoor.humidity"
+            ]
+          },
+          "layout": "two_axes",
+          "chart": true
+        }
+      ]
+    },
+    "note": "a second axis alone, without the word chart, is a chart: chart true, layout two_axes"
+  },
+  "one-chart-two-axes": {
+    "tools": [
+      "summary"
+    ],
+    "args": {
+      "summary": [
+        {
+          "readings": {
+            "reads": [
+              "outdoor.temperature",
+              "outdoor.humidity"
+            ]
+          },
+          "layout": "two_axes",
+          "invert_second_axis": {
+            "one_of": [
+              false,
+              null
+            ]
+          },
+          "chart": {
+            "one_of": [
+              true,
+              null
+            ]
+          }
+        },
+        {
+          "chart_readings": {
+            "reads": [
+              "outdoor.temperature",
+              "outdoor.humidity"
+            ]
+          },
+          "layout": "two_axes",
+          "invert_second_axis": {
+            "one_of": [
+              false,
+              null
+            ]
+          },
+          "chart": {
+            "one_of": [
+              true,
+              null
+            ]
+          }
+        }
+      ]
+    },
+    "note": "one chart with two axes asked for: layout two_axes, the second scale upright as it was not asked to be inverted"
+  },
+  "temperature-and-humidity-panels": {
+    "tools": [
+      "summary"
+    ],
+    "args": {
+      "summary": [
+        {
+          "readings": {
+            "reads": [
+              "outdoor.temperature",
+              "outdoor.humidity"
+            ]
+          },
+          "layout": {
+            "one_of": [
+              null,
+              "auto",
+              "panels"
+            ]
+          },
+          "invert_second_axis": {
+            "one_of": [
+              false,
+              null
+            ]
+          },
+          "chart": {
+            "one_of": [
+              true,
+              null
+            ]
+          }
+        },
+        {
+          "chart_readings": {
+            "reads": [
+              "outdoor.temperature",
+              "outdoor.humidity"
+            ]
+          },
+          "layout": {
+            "one_of": [
+              null,
+              "auto",
+              "panels"
+            ]
+          },
+          "invert_second_axis": {
+            "one_of": [
+              false,
+              null
+            ]
+          },
+          "chart": {
+            "one_of": [
+              true,
+              null
+            ]
+          }
+        }
+      ]
+    },
+    "note": "a plain chart of two readings keeps the default, a panel each: layout two_axes only for words that ask for one chart or a second axis"
+  },
   "humidity-each-hour": {
     "tools": [
       "readings"
@@ -2026,7 +2236,7 @@
         }
       ]
     },
-    "note": "a value per hour is readings (the bot once said it only had extremes)"
+    "note": "a value per hour is readings (an early client once said it only had extremes)"
   },
   "temperature-every-30-minutes": {
     "tools": [
@@ -2219,5 +2429,24 @@
       }
     },
     "note": "the air over a period is summary of the air sensor's readings, PM2.5 among them"
+  },
+  "chart-temperature-today": {
+    "tools": [
+      "summary"
+    ],
+    "args": {
+      "summary": {
+        "readings": {
+          "reads": [
+            "outdoor.temperature"
+          ]
+        },
+        "period": {
+          "means": "today"
+        },
+        "chart": true
+      }
+    },
+    "note": "chart means chart: true, even for today, where the default draws none"
   }
 }

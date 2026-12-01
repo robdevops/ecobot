@@ -13,7 +13,7 @@ STALE_SECONDS = 600   # a device none of whose states Home Assistant has heard o
 def find_prefix(states: list[dict], anchors: tuple[str, ...], near: dict | None = None) -> tuple[str | None, int]:
     """(the start of a device's entity names, "sensor.ws2900_", found by the entities whose names end in one of `anchors` ("_" + anchor);
     None when Home Assistant has none: how many such devices it has). With several, the one whose first anchor's state is nearest
-    `near`'s ({anchor: the bot's own reading}), else the first by name."""
+    `near`'s ({anchor: ecobot-mcp's own reading}), else the first by name."""
     found: dict[str, dict] = {}
     for s in states:
         entity = str(s.get("entity_id", "")) if isinstance(s, dict) else ""

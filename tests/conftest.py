@@ -100,17 +100,16 @@ def no_settings_from_outside(monkeypatch):
     runs (a CI secret named like an old setting, an env file loaded in the shell) changes nothing."""
     from dataclasses import fields
 
-    from lib.config import RETIRED_TOKEN, Config, old_names
+    from lib.config import Config, old_names
     for f in fields(Config):
         for name in (f.metadata.get("env"), *old_names(f)):
             if name:
                 monkeypatch.delenv(name, raising=False)
-    monkeypatch.delenv(RETIRED_TOKEN, raising=False)
 
 
 @pytest.fixture(autouse=True)
 def the_log_levels_as_they_were():
-    """The programs' main() (ecobot.py, ecobot_mcp) set the "ecobot" and "lib" loggers' levels from LOG_LEVEL: put back after every
+    """The programs' main() (ecobot_mcp, irrigation_mcp) set the "ecobot" and "lib" loggers' levels from LOG_LEVEL: put back after every
     test, so a test that reads the debug lines doesn't depend on which ran before it on its worker."""
     import logging
     levels = {name: logging.getLogger(name).level for name in ("ecobot", "lib")}
@@ -127,42 +126,57 @@ def ha_states_unshared(monkeypatch):
     monkeypatch.setattr(client, "STATES_SHARE_SECONDS", 0)
 
 
-@pytest.fixture
-def alert_state(tmp_path):
-    """The bot's chats and settings (an AlertState) in a file of the test's own: what a Bot is given, as in the running bot."""
-    from lib.alerts.notify import AlertState
-    return AlertState(tmp_path / "state.json")
+async def _hosted(make):
+    """The async fixture `start(*args)` for a context manager `make(*args)`: each is entered and left by a task of its own (the SDK client's
+    cancel scopes must be left by the task that entered them, and a fixture's setup and teardown are not one task); (start, close)."""
+    import asyncio
+    tasks, stop = [], asyncio.Event()
+
+    async def hold(args, kwargs, entered):
+        try:
+            async with make(*args, **kwargs) as served:
+                entered.set_result(served)
+                await stop.wait()
+        except BaseException as e:
+            if not entered.done():
+                entered.set_exception(e)
+            else:
+                raise
+
+    async def start(*args, **kwargs):
+        entered = asyncio.get_running_loop().create_future()
+        tasks.append(asyncio.create_task(hold(args, kwargs, entered)))
+        return await entered
+
+    async def close():
+        stop.set()
+        await asyncio.gather(*tasks)
+    return start, close
 
 
 @pytest.fixture
-async def serve():
-    """ecobot-mcp in memory, the bot's client of it connected (tests/served.py): `weather = await serve(ctx, alert_log, tools=...,
-    sources=...)`, each closed when the test ends."""
-    import contextlib
-
-    from tests.served import ecobot_mcp
-    async with contextlib.AsyncExitStack() as stack:
-        async def start(*args, **kwargs):
-            return await stack.enter_async_context(ecobot_mcp(*args, **kwargs))
-        yield start
+async def serve_mcp():
+    """ecobot-mcp's real server in memory with the SDK's client connected (tests/mcp_client.py): `mcp = await serve_mcp(ctx, alert_log,
+    tools=..., sources=...)`, each closed when the test ends."""
+    from tests.mcp_client import serve_ecobot
+    start, close = await _hosted(serve_ecobot)
+    yield start
+    await close()
 
 
 @pytest.fixture
-async def serve_irrigation():
-    """irrigation-mcp in memory, the bot's client of it connected (tests/served.py): `irrigation = await serve_irrigation(folder,
-    device)`, each closed when the test ends."""
-    import contextlib
-
-    from tests.served import irrigation_mcp
-    async with contextlib.AsyncExitStack() as stack:
-        async def start(*args, **kwargs):
-            return await stack.enter_async_context(irrigation_mcp(*args, **kwargs))
-        yield start
+async def serve_irrigation_mcp():
+    """irrigation-mcp's real server in memory with the SDK's client connected (tests/mcp_client.py): `mcp = await
+    serve_irrigation_mcp(folder, device)`, each closed when the test ends."""
+    from tests.mcp_client import serve_irrigation_mcp as serving
+    start, close = await _hosted(serving)
+    yield start
+    await close()
 
 
 @pytest.fixture(scope="session")
 def archived_cache(tmp_path_factory):
-    """The bot's file (ecobot.sqlite) holding the fake station's whole archive, built once an hour and shared by every worker and run
+    """ecobot-mcp's file (ecobot.sqlite) holding the fake station's whole archive, built once an hour and shared by every worker and run
     (under pytest's own temp folder, named for the hour and the code that shapes it). Tests copy it (archived_station)."""
     from datetime import datetime
     moved = "-moved" if CLOCK else ""   # (built at a clock ECOBOT_CLOCK moved: never shared with a run at the real one)

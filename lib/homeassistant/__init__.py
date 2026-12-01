@@ -1,6 +1,6 @@
 """Home Assistant, as both devices read it (the weather station through its Ecowitt integration, the air monitor through its
-AirGradient one): client (the REST API, one per process), history (its recorded states as the bot's buckets and 5-minute ranges),
-device (a device's entities found by name, and whether its states are of now), units (its numbers in the bot's units). What is a
+AirGradient one): client (the REST API, one per process), history (its recorded states as ecobot-mcp's buckets and 5-minute ranges),
+device (a device's entities found by name, and whether its states are of now), units (its numbers in ecobot-mcp's units). What is a
 device's own (its entities, their kinds, the checks of its readings) is in lib/ecowitt/hass_*.py and lib/airgradient/homeassistant.py."""
 
 from .client import HOLD_SECONDS, REPORT_SECONDS, TOGETHER_SECONDS, HomeAssistant, Trouble, cut, parse_time, states_of

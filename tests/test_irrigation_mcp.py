@@ -1,8 +1,8 @@
 """irrigation-mcp (docs/ecobot-mcp.md 3.9, step 8): the irrigation controller's own MCP server. Its tools over the SDK's in-memory
 transport with a fake controller (and once with the fake Tuya cloud, signed); the watchdog closing a run after a restart; the daily check
 asking ecobot-mcp (in memory) for the rain and the forecast, pausing on either and leaving a delay someone set, and going on the forecast
-last read when ecobot-mcp can't be reached; its alerts heard through a listen; its state copied once from the bot's; the token and the
-Host checked over HTTP; `python -m irrigation_mcp` starting and stopping; and what it imports (no Telegram, no model client, no Pillow,
+last read when ecobot-mcp can't be reached; its alerts heard through a listen; the token and the
+Host checked over HTTP; `python -m irrigation_mcp` starting and stopping; and what it imports (no chat or model client, no Pillow,
 no source)."""
 
 import asyncio
@@ -25,13 +25,13 @@ from lib.irrigation import Tuya, Watchdog
 from lib.irrigation import server as server_module
 from lib.irrigation.check import IrrigationMonitor
 from lib.irrigation.ecobot import EcobotWeather
-from lib.irrigation.server import ALERTS_URI, FEED_URI, TOOLS, IrrigationServer, http_app
+from lib.irrigation.server import FEED_URI, TOOLS, IrrigationServer, http_app
 from lib.irrigation.state import IrrigationState
 from lib.mcp_http import Uvicorn, server_config
 from lib.timeutil import now_local
 from lib.upstream import VERSION, Upstream, http_transport
 from tests.fakes import TUYA_SECRET, TUYA_STATUS, TZ, FakeController, FakeTuya, StandInService, tuya_config
-from tests.served import ecobot_mcp
+from tests.mcp_client import serve_ecobot
 
 TOKENS = ("irrigation-s3cret", "phone-s3cret")
 
@@ -169,50 +169,6 @@ async def test_a_run_started_through_the_tools_is_closed_by_the_watchdog_after_a
     assert json.loads((tmp_path / "irrigation_state.json").read_text()) == {"irrigation_watchdog": {}}
 
 
-def bot_state(tmp_path, monitor: dict) -> str:
-    path = tmp_path / "bot_state.json"
-    path.write_text(json.dumps({"chats": {"1": {"title": "Rob"}}, "monitor": monitor, "charts": {}}))
-    return path.read_text()
-
-
-async def test_at_its_first_start_the_bots_watchdog_and_check_state_is_copied_once(tmp_path, caplog):
-    caplog.set_level("INFO")
-    off_at = time.time() - 100
-    bots = bot_state(tmp_path, {"irrigation_watchdog": {"off_at": off_at}, "rain": {"since": 5},
-                                "irrigation_monitor": {"checked": "2026-11-11", "paused": "2026-11-11", "battery_warned": "2026-11-10"}})
-    state = IrrigationState(tmp_path / "irrigation_state.json", tmp_path / "bot_state.json")
-    assert state.monitor == {"irrigation_watchdog": {"off_at": off_at},
-                             "irrigation_monitor": {"checked": "2026-11-11", "paused": "2026-11-11", "battery_warned": "2026-11-10"}}
-    assert json.loads((tmp_path / "irrigation_state.json").read_text()) == state.monitor     # (kept at once: copied this once only)
-    assert (tmp_path / "bot_state.json").read_text() == bots                                    # the bot's file as it was
-    assert caplog.text.count("copied from") == 1
-    device = FakeController(switch=True)
-    await Watchdog(device, state).check()                                                      # a run the old bot armed: closed
-    assert device.commands == [("switch", False)]
-    m = IrrigationMonitor(device, state, None, TZ, 18)
-    assert not m.due(datetime(2026, 11, 11, 19, 0)) and m.due(datetime(2026, 11, 12, 18, 0))   # the bot's day is not checked again
-    caplog.clear()
-    again = IrrigationState(tmp_path / "irrigation_state.json", tmp_path / "bot_state.json")   # the next start: its own file
-    assert again.monitor == {"irrigation_watchdog": {}, "irrigation_monitor": state.monitor["irrigation_monitor"]}
-    assert "copied" not in caplog.text
-
-
-def test_without_the_bots_entries_nothing_is_copied_not_even_at_a_later_start_and_a_damaged_bot_file_is_left_alone(tmp_path, caplog):
-    caplog.set_level("INFO")
-    mine = tmp_path / "irrigation_state.json"
-    bot_state(tmp_path, {"rain": {"since": 5}})
-    assert IrrigationState(mine, tmp_path / "bot_state.json").monitor == {}
-    assert json.loads(mine.read_text()) == {}                                  # written at the first start, with nothing in it
-    bot_state(tmp_path, {"irrigation_watchdog": {"off_at": 5.0}})              # (an old bot run since): not copied at a later start
-    assert IrrigationState(mine, tmp_path / "bot_state.json").monitor == {} and "copied" not in caplog.text
-    mine.unlink()
-    assert IrrigationState(mine, tmp_path / "none.json").monitor == {}
-    mine.unlink()
-    (tmp_path / "bot_state.json").write_text("{not json")
-    assert IrrigationState(mine, tmp_path / "bot_state.json").monitor == {}
-    assert (tmp_path / "bot_state.json").read_text() == "{not json" and "copied" not in caplog.text
-
-
 # ---------- the daily check, as ecobot-mcp's client ----------
 class Ecobot:
     """ecobot-mcp in memory with stand-in tools (summary's rain total) and a forecast (ecobot://forecast), and irrigation-mcp's client of
@@ -230,9 +186,9 @@ class Ecobot:
 
 @contextlib.asynccontextmanager
 async def connected(ecobot: Ecobot):
-    async with ecobot_mcp(tools=ecobot.service, sources=["Ecowitt", "Forecast"]) as remote:
-        remote.server.forecast = ecobot.forecast
-        weather = EcobotWeather(remote.server.server, tz=None)
+    async with serve_ecobot(tools=ecobot.service, sources=["Ecowitt", "Forecast"]) as mcp:
+        mcp.server.forecast = ecobot.forecast
+        weather = EcobotWeather(mcp.server.server, tz=None)
         zones = []
         weather.on_zone = zones.append
         task = asyncio.create_task(weather.run())
@@ -302,7 +258,7 @@ async def test_with_ecobot_mcp_unreachable_the_check_goes_on_the_forecast_last_r
 
 
 # ---------- its alerts ----------
-async def test_its_alerts_are_heard_through_a_listen_and_read_in_ecobot_alerts_shape(served, tmp_path):
+async def test_its_alerts_are_heard_through_a_listen_and_read_as_the_feed(served, tmp_path):
     publishing = asyncio.create_task(served.run())
     heard, listening = [], asyncio.Event()
 
@@ -318,29 +274,25 @@ async def test_its_alerts_are_heard_through_a_listen_and_read_in_ecobot_alerts_s
         served.device.status_now["battery_percentage"] = 3
         m = IrrigationMonitor(served.device, served.watchdog.state, served.notify, TZ, 18)
         await m.check(now_local(TZ))
-        await until(lambda: heard == [ALERTS_URI, FEED_URI], what="the alert's ResourceUpdated, and the feed's")
+        await until(lambda: heard == [FEED_URI], what="the feed's ResourceUpdated")
         client = await up.get()
         listed = (await client.list_resources()).resources
         templates = (await client.list_resource_templates()).resource_templates
-        data = json.loads((await client.read_resource(ALERTS_URI)).contents[0].text)
-        later = json.loads((await client.read_resource(f"{ALERTS_URI}?since=1")).contents[0].text)
         feed = json.loads((await client.read_resource(FEED_URI)).contents[0].text)
-        with pytest.raises(Exception, match="whole number"):
-            await client.read_resource(f"{ALERTS_URI}?since=x")
+        for gone in ("irrigation://alerts", f"{FEED_URI}?since=1"):
+            with pytest.raises(Exception, match="No resource"):
+                await client.read_resource(gone)
         with pytest.raises(Exception, match="No resource"):
             await client.read_resource("irrigation://nothing")
     finally:
         supervisor.cancel()
         publishing.cancel()
         await asyncio.gather(supervisor, publishing, return_exceptions=True)
-    assert [str(r.uri) for r in listed] == [ALERTS_URI, FEED_URI] and templates[0].uri_template == "irrigation://alerts{?since,expired}"
+    assert [str(r.uri) for r in listed] == [FEED_URI] and templates == []
     assert [k["kind"] for k in feed["kinds"]] == ["irrigation_battery", "irrigation_pause"] and feed["kinds"][0]["words"] == ["battery"]
     assert [(i["id"], i["kind"]) for i in feed["items"]] == [("1", "irrigation_battery")] and feed["items"][0]["text"].startswith("🪫")
-    assert data["last_id"] == 1 and data["identity"] == served.alert_log.identity and later["alerts"] == []
-    (alert,) = data["alerts"]
-    assert alert["kind"] == "irrigation_battery" and alert["title"] == "Irrigation battery low" and alert["id"] == 1
-    assert alert["text"] == "🪫 The irrigation battery is at 3%. Replace or recharge it soon, or watering will stop."
-    assert datetime.fromisoformat(alert["expires"]) - datetime.fromisoformat(alert["time"]) == timedelta(hours=24)
+    assert feed["identity"] == served.alert_log.identity
+    assert feed["items"][0]["text"] == "🪫 The irrigation battery is at 3%. Replace or recharge it soon, or watering will stop."
 
 
 # ---------- over HTTP ----------
@@ -402,7 +354,7 @@ async def test_python_m_irrigation_mcp_starts_answers_with_the_generated_token_a
     port = free_port()
     cfg = tuya_config(tmp_path, irrigation_bind=("127.0.0.1", port), irrigation_allowed_hosts=("irrigation.lan",),
                       irrigation_ecobot_mcp_url="http://127.0.0.1:9/mcp")
-    monkeypatch.setattr(Config, "from_env", classmethod(lambda cls, bot=True, program=None: cfg))
+    monkeypatch.setattr(Config, "from_env", classmethod(lambda cls, program="mcp": cfg))
     monkeypatch.setattr(main_module, "STARTUP_WAIT", 0.2)
     monkeypatch.setattr(main_module, "SHUTDOWN_SECONDS", 0.25)
     fake = FakeTuya()
@@ -434,7 +386,7 @@ async def test_python_m_irrigation_mcp_starts_answers_with_the_generated_token_a
     await asker
     assert answered["status"]["battery_percentage"] == 100 and answered["status"]["paused"] is False
     assert f"the token in {tmp_path / 'auth_token'}" in caplog.text and "ecobot-mcp at http://127.0.0.1:9/mcp isn't reachable yet" in caplog.text
-    assert "the daily check at 18:00" in caplog.text and "Telegram" not in caplog.text
+    assert "the daily check at 18:00" in caplog.text
     assert (tmp_path / "irrigation.lock").exists()
 
 
@@ -448,7 +400,7 @@ async def test_at_start_the_watchdog_and_the_tools_dont_wait_for_ecobot_mcp(tmp_
     port = free_port()
     cfg = tuya_config(tmp_path, irrigation_bind=("127.0.0.1", port), irrigation_ecobot_mcp_url="http://127.0.0.1:9/mcp")
     (tmp_path / "irrigation_state.json").write_text(json.dumps({"irrigation_watchdog": {"off_at": time.time() - 120}}))
-    monkeypatch.setattr(Config, "from_env", classmethod(lambda cls, bot=True, program=None: cfg))
+    monkeypatch.setattr(Config, "from_env", classmethod(lambda cls, program="mcp": cfg))
     monkeypatch.setattr(main_module, "STARTUP_WAIT", 60)
     monkeypatch.setattr(main_module, "SHUTDOWN_SECONDS", 0.25)
     fake = FakeTuya(status=[{"code": "switch", "value": True}, *TUYA_STATUS[1:]])
@@ -514,12 +466,12 @@ def test_it_sends_ecobot_mcp_the_first_of_auth_tokens_else_the_generated_one(tmp
 
 # ---------- what it imports ----------
 NOT_IRRIGATIONS = ("telegram", "openai", "PIL", "lib.ecowitt", "lib.airgradient", "lib.forecast", "lib.pollen", "lib.storage",
-                   "lib.service", "lib.mcp_server", "lib.bot", "lib.weather", "lib.charts", "lib.draw", "lib.gauges", "ecobot_mcp", "ecobot")
+                   "lib.service", "lib.mcp_server", "lib.charts", "lib.draw", "lib.gauges", "ecobot_mcp", "ecobot")
 
 
-def test_irrigation_mcp_imports_no_telegram_no_model_client_no_pillow_and_no_source(tmp_path):
+def test_irrigation_mcp_imports_no_chat_or_model_client_no_pillow_and_no_source(tmp_path):
     """irrigation-mcp runs beside the valve on its own packages: building everything it runs (the server, the watchdog, the check, its
-    state, its client of ecobot-mcp, the HTTP app) imports nothing of the bot's, nothing that draws, and none of ecobot-mcp's sources,
+    state, its client of ecobot-mcp, the HTTP app) imports no chat or model client, nothing that draws, and none of ecobot-mcp's sources,
     readings file or tools."""
     import subprocess
     import sys
@@ -531,7 +483,7 @@ def test_irrigation_mcp_imports_no_telegram_no_model_client_no_pillow_and_no_sou
             "from lib.config import Config; from lib.warm import Tasks, every; "
             f"folder = {str(tmp_path)!r}; "
             "cfg = Config.from_env(program='irrigation'); tz = ZoneInfo('UTC'); "
-            "state = IrrigationState(cfg.irrigation_state_path, cfg.state_path); device = Tuya(cfg); dog = Watchdog(device, state); "
+            "state = IrrigationState(cfg.irrigation_state_path); device = Tuya(cfg); dog = Watchdog(device, state); "
             "w = EcobotWeather(cfg.irrigation_ecobot_mcp_url, 't', tz); log = AlertLog(cfg.irrigation_alert_log_path, tz); "
             "s = IrrigationServer(device, dog, log, tz=tz); IrrigationMonitor(device, state, s.notify, tz, 18, w.rain, w.forecast); "
             "http_app(s, tokens=('t',)); "

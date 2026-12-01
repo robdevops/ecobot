@@ -1,9 +1,9 @@
-"""Home Assistant's Ecowitt entities as the bot's series, and Home Assistant's numbers in the bot's units.
+"""Home Assistant's Ecowitt entities as ecobot-mcp's series, and Home Assistant's numbers in ecobot-mcp's units.
 
 The Ecowitt integration names its sensors sensor.<station>_<what>: sensor.ws2900_outdoor_temperature, sensor.ws2900_relative_pressure ...
-Each is one of the bot's series ("group.field", as Ecowitt's cloud names them), written in the unit the cloud writes it, so everything
+Each is one of ecobot-mcp's series ("group.field", as Ecowitt's cloud names them), written in the unit the cloud writes it, so everything
 downstream (the cache, the charts, the report) sees the same thing whichever one the readings came from. Home Assistant shows a sensor in
-the unit its owner chose (°F, mph, inHg ...); `convert` (lib/homeassistant/units.py) brings that to the bot's (°C, km/h, hPa, mm), as
+the unit its owner chose (°F, mph, inHg ...); `convert` (lib/homeassistant/units.py) brings that to ecobot-mcp's (°C, km/h, hPa, mm), as
 each entity's `kind` and `scale` say.
 """
 

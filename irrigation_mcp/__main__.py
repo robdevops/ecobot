@@ -6,7 +6,7 @@ client does:
     irrigation_state.json);
   - the daily check at IRRIGATION_CHECK_HOUR (lib/irrigation/check.py): a low battery, and a 24 hour pause when it rained or rain is
     likely, asking ecobot-mcp (IRRIGATION_ECOBOT_MCP_URL) as its MCP client for the rain measured and the forecast; its alerts go to
-    irrigation://alerts;
+    irrigation://feed;
   - the MCP server (lib/irrigation/server.py) at http://IRRIGATION_BIND/mcp (default 127.0.0.1:8766), Streamable HTTP under uvicorn: put
     it behind TLS to reach it from elsewhere.
 
@@ -69,7 +69,7 @@ async def main():
     async with contextlib.AsyncExitStack() as stack:
         mcp_http.hold_folder(folder, LOCK, "irrigation-mcp", "python -m irrigation_mcp", stack)
         tokens = cfg.auth_tokens or (mcp_http.generated_token(folder, log, "irrigation-mcp"),)
-        state = IrrigationState(cfg.irrigation_state_path, cfg.state_path)
+        state = IrrigationState(cfg.irrigation_state_path)
         device = Tuya(cfg)
         stack.push_async_callback(safely, device.close)
         watchdog = Watchdog(device, state)

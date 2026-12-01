@@ -21,7 +21,7 @@ SECONDS = {"1min": 60, "5min": 300, "30min": 1800, "4hour": 14400, "1day": 86400
 @dataclass(frozen=True)
 class Series:
     entity: Entity
-    states: list[tuple[float, float | None]]   # in the bot's units (None: no value)
+    states: list[tuple[float, float | None]]   # in ecobot-mcp's units (None: no value)
 
 
 def history(series: list[Series], cycle: str, start: float, end: float, until: float) -> dict:
@@ -45,7 +45,7 @@ def history(series: list[Series], cycle: str, start: float, end: float, until: f
 
 
 def converted(states: list[tuple[float, float | None]], entity: Entity, unit: str | None) -> list[tuple[float, float | None]]:
-    """Home Assistant's numbers for this entity in the bot's units (a None stays None)."""
+    """Home Assistant's numbers for this entity in ecobot-mcp's units (a None stays None)."""
     return units.converted(states, entity.kind, unit, entity.scale)
 
 

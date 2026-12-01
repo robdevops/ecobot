@@ -1,5 +1,5 @@
 """The `summary` tool (lib/service/summary.py): its arguments and defaults, the shape of what it answers, the refusals that teach, the
-periods it reads, its charts with drawn_by (replayed, and over every period it lists), and the caption the bot wrote for the same
+periods it reads, its charts with drawn_by (replayed, and over every period it lists), and the caption the old report wrote for the same
 chart (the old lib/report.py), word for word: held to that oracle until step 6c deleted it (tests/report_words.py), pinned since in
 tests/summary_words.json."""
 
@@ -73,6 +73,12 @@ async def test_the_tool_says_what_it_answers_what_it_is_not_for_and_how_to_read_
         "Default: outdoor and indoor temperature and humidity.")
     assert tool.parameters["properties"]["period"]["description"].endswith("Default: today; with chart true and no period, the last 24 hours.")
     assert tool.parameters["properties"]["layout"]["enum"] == ["auto", "panels", "two_axes", "same_axis"]
+    # "another, inverted axis" is a scale of one chart, per unit: the worked example sits in the layout option
+    layout = tool.parameters["properties"]["layout"]["description"]
+    for words in ("per UNIT, not per sensor", "never another chart or panel", 'layout: "two_axes", invert_second_axis: true, chart: true',
+                  "[A temperature, B temperature, A humidity, B humidity]"):
+        assert words in layout, words
+    assert "every reading in that unit, from every sensor" in tool.parameters["properties"]["invert_second_axis"]["description"]
     await close(ctx)
 
 
@@ -302,6 +308,44 @@ async def test_two_axes_and_the_second_axis_upside_down(tmp_path, archived_cache
     await close(ctx)
 
 
+FOUR = ["outdoor.temperature", "air.temperature", "outdoor.humidity", "air.humidity"]
+
+
+async def test_two_readings_from_each_sensor_are_one_panel_with_two_scales_when_asked_and_a_panel_each_otherwise(tmp_path, archived_cache):
+    tool, ctx, _ = await make(tmp_path, archived_cache, air=True)
+    out = await ask(tool, readings=FOUR, period="yesterday", chart=True, layout="two_axes", invert_second_axis=True)
+    (chart,) = out["charts"]
+    (panel,) = chart["panels"]                                        # one chart, one panel
+    assert [(s["name"], s["right"]) for s in panel["series"]] == [
+        ("Ecowitt temperature (°C)", False), ("AirGradient temperature (°C)", False), ("Ecowitt humidity (%)", True), ("AirGradient humidity (%)", True)]
+    assert panel["flip_right"] is True and chart["source"] == "Ecowitt weather station and AirGradient sensor"
+    assert "Temperature" in out["caption"] and "Humidity" in out["caption"]
+    upright = await ask(tool, readings=FOUR, period="yesterday", chart=True, layout="two_axes")
+    assert upright["charts"][0]["panels"][0]["flip_right"] is False
+    for layout in ({}, {"layout": "panels"}, {"layout": "auto"}):    # no words for one chart: a panel each, as before
+        out = await ask(tool, readings=FOUR, period="yesterday", chart=True, **layout)
+        assert len(out["charts"][0]["panels"]) == 4 and not any(s["right"] for p in out["charts"][0]["panels"] for s in p["series"])
+    pair = await ask(tool, readings=FOUR[:2], period="yesterday", chart=True, layout="two_axes")   # one reading from two sensors: a scale each
+    assert [s["right"] for s in pair["charts"][0]["panels"][0]["series"]] == [False, True]
+    three = await ask(tool, readings=["outdoor.temperature", "outdoor.humidity", "pressure"], period="yesterday", chart=True, layout="two_axes")
+    assert [len(p["series"]) for p in three["charts"][0]["panels"]] == [1, 1, 1]            # three units have no two sides: a panel each
+    four = await ask(tool, readings=[*FOUR[:3], "pressure"], period="yesterday", chart=True, layout="two_axes")
+    assert "charts" not in four and "exactly two units" in four["notes"]["chart"]
+    await close(ctx)
+
+
+def test_the_schema_tells_the_model_when_to_ask_for_one_chart_with_two_scales():
+    props = summary.ARGUMENTS
+    layout, invert = props["layout"]["description"], props["invert_second_axis"]["description"]
+    chart = props["chart"]["description"]
+    for words in ("overlay", "another, a second, a dual or an inverted axis", "axes, two scales", "\"today\" too"):
+        assert words in chart       # an axis word alone asks for a picture, as "chart" does
+    for words in ("another axis", "second axis", "dual axis", "inverted axis", "two scales", "two Y axes", "overlay", "ONE", "never one call per pair", "Never for a plain"):
+        assert words in layout
+    assert "inverted axis" in invert and "second unit" in invert and "first" in invert
+    assert props["layout"]["enum"] == ["auto", "panels", "two_axes", "same_axis"]
+
+
 async def test_an_air_chart_is_the_air_sensors_and_an_average_one_is_each_days(tmp_path, archived_cache):
     tool, ctx, _ = await make(tmp_path, archived_cache, air=True, rows_per_day=24)
     out = await ask(tool, readings=["pm2.5", "co2"], period="last 3 days")
@@ -357,7 +401,7 @@ async def test_the_caption_is_the_period_then_a_line_per_reading_drawn(tmp_path,
     await close(ctx)
 
 
-# The words themselves: each case's caption (a chart drawn) and text (no chart), as the bot's old words wrote them for the same figures,
+# The words themselves: each case's caption (a chart drawn) and text (no chart), as the old report's words wrote them for the same figures,
 # recorded with the clock pinned (conftest's daytime_archive, 2:05pm Tue 10 Nov 2026) from the tree where they were still checked
 # against that oracle (tests/report_words.py, before step 6c deleted it): tests/summary_words.json.
 WORDS = json.loads((Path(__file__).parent / "summary_words.json").read_text())
@@ -433,7 +477,7 @@ async def test_a_call_that_cant_be_answered_is_refused_with_what_to_send_instead
     out = await ask(tool, readings=["pm2.5", "pm10", "co2", "voc", "rain"], chart=True, period="this week")
     assert "at most 4 readings" in out["error"]
     out = await ask(tool, readings=["pm2.5", "rain"], chart=True, period="today")
-    assert "whole days" in out["error"] and "'last 7 days'" in out["error"]
+    assert "charts" in out and "today isn't over" in out["notes"]["chart"]   # today has no whole day: yesterday is drawn, and said
     assert "true or false" in (await ask(tool, chart="maybe"))["error"]
     assert "names no reading" in (await ask(tool, chart=True, chart_readings=[":rating"]))["error"]
     every = summary.tools(Context(eco=ctx.eco))[0]   # (every reading the service knows: rain rate is drawn only alone)
@@ -485,3 +529,61 @@ async def test_a_chart_drawn_ahead_asks_after_the_rest_and_a_chart_points_budget
     big = await ask(tool, {"chart_points": 500}, readings=["pressure"], period="this week")
     assert max(len(s["points"]) for s in big["charts"][0]["panels"][0]["series"]) > 150
     await close(ctx)
+
+
+# ---------- a chart asked for is drawn, or the reply says why not ----------
+def png_of(out: dict, ctx) -> list[bytes]:
+    """Each chart of an answer drawn as the service's pictures are."""
+    from lib import chart_images
+    return [chart_images.render(c, ctx.zone, False)[0] for c in out["charts"]]
+
+
+CHART_CALLS = {
+    "grouped": dict(readings=FOUR, chart=True, layout="two_axes", invert_second_axis=True),
+    "interleaved": dict(readings=[FOUR[0], FOUR[2], FOUR[1], FOUR[3]], chart=True, layout="two_axes", invert_second_axis=True),
+    "no layout": dict(readings=FOUR, chart=True),
+    "no chart flag": dict(readings=FOUR, layout="two_axes", invert_second_axis=True),   # the layout says it is a chart
+}
+
+
+async def test_the_two_sensor_overlay_is_a_picture_over_today_and_every_other_period(tmp_path, archived_cache):
+    tool, ctx, _ = await make(tmp_path, archived_cache, air=True)
+    for name, call in CHART_CALLS.items():
+        for period in ({"period": "today"}, {}, {"period": "yesterday"}, {"period": "last 24 hours"}):
+            out = await ask(tool, **call, **period)
+            assert "error" not in out and len(out["charts"]) == 1, (name, period, out.get("error"))
+            assert out["charts"][0]["period"] == [days_ago(1), days_ago(1)], (name, period)   # whole days: today isn't over
+            (png,) = png_of(out, ctx)
+            assert png[:4] == b"\x89PNG" and len(png) > 5000, (name, period)
+    today = await ask(tool, **CHART_CALLS["grouped"], period="today")
+    assert "today isn't over" in today["notes"]["chart"] and "text" not in today
+    await close(ctx)
+
+
+async def test_chart_temperature_today_is_a_picture(tmp_path, archived_cache):
+    tool, ctx, _ = await make(tmp_path, archived_cache, air=True)
+    out = await ask(tool, readings=["temperature"], period="today", chart=True)
+    (png,) = png_of(out, ctx)
+    assert png[:4] == b"\x89PNG" and len(png) > 5000
+    assert "charts" not in await ask(tool, readings=["temperature"], period="today")   # without chart: figures only
+    await close(ctx)
+
+
+async def test_a_chart_that_cannot_be_drawn_is_said_in_the_text_and_logged(tmp_path, archived_cache, caplog):
+    tool, ctx, _ = await make(tmp_path, archived_cache, air=True)
+
+    async def broken(args, turn):
+        raise ValueError("no room for four lines")
+    ctx.composer.plot_chart = broken
+    out = await ask(tool, **CHART_CALLS["grouped"], period="yesterday")
+    assert "charts" not in out and "Couldn't draw the chart: ValueError: no room for four lines." in out["text"]
+    assert any(r.exc_info and "no room for four lines" in str(r.exc_info[1]) for r in caplog.records)   # the traceback is logged
+    ctx.composer.plot_chart = Composer(ctx.eco, ctx.air).plot_chart
+    few = await ask(tool, readings=["pm2.5"], chart=True, period="last 2 days", average=True)   # no chart for want of days: said too
+    assert "charts" not in few and "Couldn't draw the chart:" in few["text"] and few["note_chart"].startswith("No chart:")
+    await close(ctx)
+
+
+def test_the_schema_says_a_request_to_chart_sets_chart_true_even_for_today():
+    text = summary.ARGUMENTS["chart"]["description"]
+    assert "Always true for a request to chart, plot, graph" in text and "\"today\" too" in text

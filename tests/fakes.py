@@ -18,7 +18,7 @@ STEP = {"5min": 300, "30min": 1800, "4hour": 14400, "1day": 86400}
 
 
 class StandInService:
-    """A test's stand-in for the service's tools (lib.service.Service), served by ecobot-mcp in memory (tests/served.py) for the bot to
+    """A test's stand-in for the service's tools (lib.service.Service), served by ecobot-mcp in memory (tests/mcp_client.py) for a client to
     call: `answers` is {tool: its answer}, each a dict (sent as JSON) or a function (args, meta) -> dict; every call is kept in `calls`
     as (tool, args)."""
 
@@ -49,7 +49,7 @@ class StandInService:
 
 
 def gauges_result(live: dict, values: dict, today, air: dict | None = None, air_values: dict | None = None) -> dict:
-    """current's result with context, as the bot reads it for its gauges, for a live reading ({group: {field: {value, unit}}}) and the
+    """current's result with context, as ecobot-mcp reads it for its gauges, for a live reading ({group: {field: {value, unit}}}) and the
     days' figures (days.day_values_on's): each gauge's reading now and its figures (lib/service/current.py context_of), through JSON.
     With the air sensor's latest reading (`air`: {"pm2_5": {"value": 12.0, "unit": "µg/m³", ...}}, AirGradient.latest()'s, PM2.5 with
     its aqi_us and band worked out when not given) and its day figures ({"pm2_5_max": {day: value}}), its readings too (air_context_of)."""
@@ -89,10 +89,10 @@ def chart_data(title: str = "Temperature", drawn_by: dict | None = None) -> dict
 
 
 def config(tmp_path, **over) -> Config:
-    base = dict(telegram_token="1:x", openrouter_api_key="k", openrouter_base_url="http://x", openrouter_model="m", tz=TZ,
+    base = dict(tz=TZ,
                 ecowitt_api_key="a", ecowitt_app_key="b", airgradient_token="t", airgradient_location="42",
                 airgradient_dashboard="https://example.com/live", state_path=tmp_path / "state.json",
-                storage_path=tmp_path / "ecobot.sqlite", admin_only=False)   # tests that are about BOT_ADMIN_ONLY switch it on
+                storage_path=tmp_path / "ecobot.sqlite")
     return Config(**{**base, **over})
 
 
@@ -395,7 +395,7 @@ def air_transport(rows_per_day: int = 24, oldest: datetime | None = None, hourly
     return transport, calls
 
 
-# ---------- the bot's file, holding what a test puts in it ----------
+# ---------- ecobot-mcp's file, holding what a test puts in it ----------
 def storage_with(tmp_path, *responses, mac: str = "M", now: float | None = None):
     """A new storage (lib/storage) holding these Ecowitt responses, written as a fetch writes them: (cycle, groups, data, start, end)
     each, data in the cloud's shape ({group: {field: {"unit", "list"}}})."""
@@ -440,13 +440,12 @@ async def archived_station(tmp_path, cache_file):
 
 
 def draws(monkeypatch, render):
-    """ecobot-mcp's drawing (lib/chart_images.render, which the server in memory draws with, tests/served.py: the bot draws nothing
-    itself) stood in for by render(chart, tz) -> PNG bytes (or anything the test sends as the picture)."""
+    """ecobot-mcp's drawing (lib/chart_images.render, which the server in memory draws with, tests/mcp_client.py) stood in for by render(chart, tz) -> PNG bytes (or anything the test sends as the picture)."""
     from lib import chart_images
     monkeypatch.setattr(chart_images, "render", lambda chart, tz, dark=None: (render(chart, tz), bool(dark)))
 
 
-# ---------- the irrigation controller (lib/irrigation: the bot's and irrigation-mcp's) ----------
+# ---------- the irrigation controller (lib/irrigation: ecobot-mcp's and irrigation-mcp's) ----------
 TUYA_SECRET = "s3cret"
 TUYA_STATUS = [{"code": "switch", "value": False}, {"code": "battery_percentage", "value": 100}, {"code": "weather_delay", "value": "cancel"},
                {"code": "countdown", "value": 0}, {"code": "work_state", "value": "idle"}, {"code": "use_time_one", "value": 40}]   # as the controller answered
