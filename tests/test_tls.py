@@ -24,7 +24,7 @@ def test_every_http_client_is_given_the_shared_context():
 
 
 async def test_a_client_made_without_a_test_transport_connects_with_it(tmp_path):
-    from lib.ecowitt.homeassistant import HomeAssistant
+    from lib.homeassistant import HomeAssistant
     from lib.pollen.source import Pollen
     from tests.fakes import config
     clients = [Pollen(config(tmp_path)).client, HomeAssistant("http://ha", "t").client]

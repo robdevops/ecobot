@@ -55,7 +55,7 @@ FROM app AS irrigation-mcp
 COPY --from=venv-irrigation /opt/venv /opt/venv
 RUN DATA_DIR=/tmp/build python -c "import sys, importlib.util; import irrigation_mcp.__main__, lib.irrigation.server, lib.irrigation.check, \
 lib.irrigation.ecobot, lib.irrigation.state, lib.alert_log; \
-assert not [m for m in sys.modules if m.split('.')[0] in ('telegram', 'openai', 'PIL', 'ecobot_mcp') or m.startswith(('lib.ecowitt', \
+assert not [m for m in sys.modules if m.split('.')[0] in ('telegram', 'openai', 'PIL', 'ecobot_mcp') or m.startswith(('lib.ecowitt', 'lib.homeassistant', \
 'lib.airgradient', 'lib.forecast', 'lib.pollen', 'lib.storage', 'lib.service', 'lib.mcp_server'))], 'irrigation-mcp imported another program'; \
 assert importlib.util.find_spec('telegram') is None and importlib.util.find_spec('PIL') is None" \
  && rm -rf /tmp/build

@@ -33,7 +33,7 @@ async def world(tmp_path, archived_cache, *, air=True, others=True):
     sensor = None
     if air:
         transport, _ = air_transport()
-        sensor = AirGradient(config(tmp_path), transport=transport, storage=eco.storage, owned=False)
+        sensor = AirGradient(config(tmp_path), transport=transport, storage=eco.storage)
     return await Context.open(eco=eco, air=sensor, forecast=NS() if others else None, pollen=NS() if others else None)
 
 

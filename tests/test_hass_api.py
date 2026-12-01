@@ -8,7 +8,8 @@ from lib.ecowitt import Ecowitt
 from lib.ecowitt.api import EcowittAPI, EcowittError
 from lib.ecowitt.fallback import FallbackAPI, newest
 from lib.ecowitt.hass_api import HomeAssistantAPI, live_data
-from tests.fakes import HA_PREFIX, MAC, TZ, config, ecowitt_transport, home_assistant_transport
+from lib.homeassistant import HomeAssistant
+from tests.fakes import HA_PREFIX, HA_STEP, MAC, TZ, config, ecowitt_transport, home_assistant_transport
 
 pytestmark = pytest.mark.usefixtures("ha_states_unshared")   # (its fake Home Assistant changes between requests)
 
@@ -19,7 +20,7 @@ def local_now() -> datetime:
 
 def api_for(fake=None, **kw) -> tuple[HomeAssistantAPI, object]:
     transport, fake = home_assistant_transport(fake, **kw)
-    return HomeAssistantAPI("http://ha", "tok", TZ, "MAC", transport), fake
+    return HomeAssistantAPI(HomeAssistant("http://ha", "tok", transport), TZ, "MAC"), fake
 
 
 async def test_the_station_is_found_by_its_entities_names_and_says_when_it_began_recording():
@@ -32,7 +33,7 @@ async def test_the_station_is_found_by_its_entities_names_and_says_when_it_began
     (device,) = await api.devices()
     assert abs(device["createtime"] - fake.begins) < 70 and await api.look() == api.earliest
     assert len([c for c in fake.calls if c["path"].startswith("/api/history")]) == 1
-    kept = HomeAssistantAPI("http://ha", "tok", TZ, "MAC", home_assistant_transport(fake)[0])
+    kept = HomeAssistantAPI(HomeAssistant("http://ha", "tok", home_assistant_transport(fake)[0]), TZ, "MAC")
     kept.known_earliest(fake.begins)                                                   # known from the file: never looked for
     assert await kept.look() == fake.begins and len([c for c in fake.calls if c["path"].startswith("/api/history")]) == 1
     await api.close()
@@ -41,23 +42,23 @@ async def test_the_station_is_found_by_its_entities_names_and_says_when_it_began
 
 async def test_a_home_assistant_that_cannot_be_used_says_why_as_the_clouds_errors_do():
     transport, fake = home_assistant_transport()
-    wrong = HomeAssistantAPI("http://ha", "wrong", TZ, "MAC", transport)
+    wrong = HomeAssistantAPI(HomeAssistant("http://ha", "wrong", transport), TZ, "MAC")
     with pytest.raises(EcowittError) as refused:
         await wrong.devices()
     assert not refused.value.transient and "401" in str(refused.value)                      # a refused token: not passing
     fake.off = True
-    api = HomeAssistantAPI("http://ha", "tok", TZ, "MAC", transport)
+    api = HomeAssistantAPI(HomeAssistant("http://ha", "tok", transport), TZ, "MAC")
     with pytest.raises(EcowittError) as down:
         await api.realtime("x", "outdoor")
     assert down.value.transient and "503" in str(down.value)                                 # it is down: passing
 
     def refuses(request):
         raise httpx.ConnectError("no route to host")
-    gone = HomeAssistantAPI("http://ha", "tok", TZ, "MAC", httpx.MockTransport(refuses))
+    gone = HomeAssistantAPI(HomeAssistant("http://ha", "tok", httpx.MockTransport(refuses)), TZ, "MAC")
     with pytest.raises(EcowittError) as lost:
         await gone.realtime("x", "outdoor")
     assert lost.value.transient and "no route" in str(lost.value)
-    bare = HomeAssistantAPI("http://ha", "tok", TZ, "MAC", httpx.MockTransport(lambda r: httpx.Response(200, json=[{"entity_id": "light.kitchen", "state": "on"}])))
+    bare = HomeAssistantAPI(HomeAssistant("http://ha", "tok", httpx.MockTransport(lambda r: httpx.Response(200, json=[{"entity_id": "light.kitchen", "state": "on"}]))), TZ, "MAC")
     with pytest.raises(EcowittError, match="Ecowitt integration") as unset:
         await bare.realtime("x", "outdoor")
     assert not unset.value.transient                                                          # no Ecowitt sensors in it
@@ -202,3 +203,80 @@ async def test_the_cloud_is_asked_only_when_both_are_set_and_only_home_assistant
         await eco.close()
     assert not config(tmp_path, ecowitt_api_key="", ecowitt_app_key="").ecowitt                                          # neither: no station
     assert not config(tmp_path, ecowitt_source="homeassistant").ecowitt
+
+
+async def test_a_station_outage_home_assistant_recorded_is_no_readings_of_its_own_and_the_cloud_fills_it(tmp_path):
+    now = datetime.now(timezone.utc).timestamp()
+    outage = (now - 3 * 3600 - 37, now - 2 * 3600 + 11)   # the station off: its entities unavailable, then nothing until it is back
+    seen = -(-outage[0] // HA_STEP) * HA_STEP             # Home Assistant records it at the gateway's first report in it (the fake's grid)
+    inside = lambda stamps: [b for b in stamps if seen <= b and b + 300 <= outage[1]]
+    api, _ = api_for(history_days=2, outages=[outage])
+    alone = await api.history("x", "5min", local_now() - timedelta(hours=5), local_now(), "outdoor")
+    stamps = [int(t) for t in alone["outdoor"]["temperature"]["list"]]
+    assert not inside(stamps) and min(stamps) < outage[0] and max(stamps) > outage[1]   # Home Assistant's own: nothing carried across it
+    await api.close()
+    cloud_transport, cloud, home_transport, home = await cloud_and_home(tmp_path, outages=[outage])
+    eco = Ecowitt(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), cloud_transport, home_transport)
+    await eco.start()
+    cloud.calls.clear()
+    data = await eco.api.history(eco.mac, "5min", local_now() - timedelta(hours=5), local_now(), "outdoor")   # FallbackAPI.history: merged
+    stamps = sorted(int(t) for t in data["outdoor"]["temperature"]["list"])
+    assert len(inside(stamps)) >= 11                                                   # the outage's hour, from the cloud
+    (asked,) = [c for c in cloud.calls if c["path"] == "history"]                      # one request, for the span Home Assistant lacks
+    span = [datetime.strptime(asked[k], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ).timestamp() for k in ("start_date", "end_date")]
+    assert span[0] <= seen + 300 and span[1] >= outage[1] - 300 and span[1] - span[0] < 2 * 3600
+    await eco.close()
+
+
+async def test_a_stations_live_reading_is_stale_by_the_rule_the_air_monitors_is():
+    """Both are stale once Home Assistant has heard of none of the device's entities for STALE_SECONDS, whichever of them a reading asks
+    for: the station's rain rate at 0 for hours is no stop while its temperature changes."""
+    from lib.airgradient.homeassistant import live as air_live
+    from lib.homeassistant import STALE_SECONDS
+    now = 1_800_000_000
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+    class Cloud:
+        async def realtime(self, mac, groups, urgent=False):
+            return {"rainfall": {"rain_rate": {"time": str(now - 30), "unit": "mm/hr", "value": "9.9"}}}
+
+        async def close(self):
+            pass
+    for age, stale in ((STALE_SECONDS - 5, False), (STALE_SECONDS + 5, True)):
+        station = [{"entity_id": HA_PREFIX + "outdoor_temperature", "state": "20.1", "last_updated": iso(now - age)},
+                   {"entity_id": HA_PREFIX + "rain_rate", "state": "0", "last_updated": iso(now - 6 * 3600)}]   # steady for hours
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, json=station))
+        api = FallbackAPI(HomeAssistantAPI(HomeAssistant("http://ha", "tok", transport), TZ, "MAC", clock=lambda: now), Cloud(), TZ, clock=lambda: now)
+        got = await api.realtime("MAC", "rainfall")
+        assert (got["rainfall"]["rain_rate"]["value"] == "9.9") == stale, age                   # the cloud's only once the station is stale
+        monitor = [{"entity_id": "sensor.air_voc_index", "state": "100", "last_updated": iso(now - age)},
+                   {"entity_id": "sensor.air_nox_index", "state": "1", "last_updated": iso(now - 6 * 3600)}]
+        assert (air_live(monitor, {"sensor.air_voc_index": "voc_index", "sensor.air_nox_index": "nox_index"}, now) is None) == stale, age
+        await api.close()
+
+
+async def test_a_station_silent_mid_history_is_no_readings_of_its_own_a_steady_one_is_back_after_it_and_the_cloud_fills_it(tmp_path):
+    """No "unavailable": the gateway stops reporting and Home Assistant records nothing until it is back. Its values end REPORT_SECONDS after
+    its last report (a report or two, not the HOLD_SECONDS it takes to tell it stopped); the rain rate, 0 before and after (so nothing is recorded as it comes back), is read again from then."""
+    from lib.homeassistant import REPORT_SECONDS
+    now = datetime.now(timezone.utc).timestamp()
+    silence = (now - 4 * 3600 - 37, now - 2 * 3600 + 11)
+    held_to = silence[0] + REPORT_SECONDS                   # (its last report is held a report or two)
+    inside = lambda stamps: [b for b in stamps if held_to <= b and b + 300 <= silence[1]]
+    api, _ = api_for(history_days=2, silences=[silence])
+    alone = await api.history("x", "5min", local_now() - timedelta(hours=6), local_now(), "outdoor,rainfall")
+    for field in (alone["outdoor"]["temperature"], alone["rainfall"]["rain_rate"]):
+        stamps = [int(t) for t in field["list"]]
+        assert not inside(stamps) and min(stamps) < silence[0] and max(stamps) > silence[1]   # nothing carried across it
+        after = [b for b in stamps if b >= silence[1] + 300]
+        assert len(after) >= 20 and after == list(range(after[0], after[-1] + 1, 300))       # every five minutes since it came back
+    await api.close()
+    cloud_transport, cloud, home_transport, home = await cloud_and_home(tmp_path, silences=[silence])
+    eco = Ecowitt(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), cloud_transport, home_transport)
+    await eco.start()
+    cloud.calls.clear()
+    data = await eco.api.history(eco.mac, "5min", local_now() - timedelta(hours=6), local_now(), "outdoor")   # FallbackAPI.history: merged
+    stamps = sorted(int(t) for t in data["outdoor"]["temperature"]["list"])
+    assert len(inside(stamps)) >= 20 and min(inside(stamps)) < silence[0] + 600        # the silence, from the cloud, from its start
+    assert [c for c in cloud.calls if c["path"] == "history"]
+    await eco.close()

@@ -1,4 +1,5 @@
-from lib.ecowitt.hass_history import Series, converted, history, merged, present, rollup
+from lib.ecowitt.hass_history import Series, converted, history, merged, present
+from lib.homeassistant import rollup
 from lib.ecowitt.hass_map import ENTITIES, convert, entity_ids, written
 
 NEVER = 10 ** 12
@@ -16,6 +17,13 @@ def test_a_bucket_with_no_value_is_left_out_and_one_still_going_is_told_as_far_a
     assert rollup([(0, 10.0), (350, 20.0)], "mean", 0, 599, 300, 450)[300] == ((10 * 50 + 20 * 100) / 150, 10.0, 20.0)   # told to now (450) only
     assert 300 in rollup([(0, 10.0)], "mean", 0, 599, 300, NEVER) and rollup([(0, 10.0)], "mean", 0, 599, 300, 300) == {0: (10.0, 10.0, 10.0)}   # not begun at all
     assert rollup([], "mean", 0, 599, 300, NEVER) == {}
+
+
+def test_a_value_ends_where_the_sensor_went_unavailable_and_no_bucket_is_told_until_its_next_number():
+    states = [(0, 10.0), (200, None), (1000, 30.0), (1100, None)]
+    assert rollup(states, "mean", 0, 1499, 300, NEVER) == {0: (10.0, 10.0, 10.0), 900: (30.0, 30.0, 30.0)}   # nothing at 300 and 600, nor
+    assert rollup(states, "last", 0, 1499, 60, NEVER).keys() == {0, 60, 120, 180, 960, 1020, 1080}             # held after 1100 to now
+    assert rollup([(0, 10.0), (100, None), (150, 20.0)], "mean", 0, 299, 300, NEVER)[0] == ((10 * 100 + 20 * 150) / 250, 10.0, 20.0)   # the gap not counted
 
 
 def series(name: str, states: list) -> Series:

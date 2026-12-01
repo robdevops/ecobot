@@ -290,20 +290,49 @@ def _dot(ax: Axes, x: float, y: float, colour: str, size: float = 12, edge: floa
     ax.add(z, lambda: ax.canvas.dot(ax.X(x), ax.Y(y), math.sqrt(size), colour, edge, BG))
 
 
+NEAR = 3        # the steps either side of one that tell the spacing around it (runs)
+GAP_TIMES = 4   # a line breaks where two points are more than this many times its usual spacing apart: no readings there
+
+
+def runs(xs: list[float]) -> list[tuple[int, int]]:
+    """[(first, past the last)] of each stretch of a line's points drawn joined: it is broken where two points are more than GAP_TIMES
+    apart of both the line's own spacing (the median between its points) and the spacing around them (the wider of the medians of the
+    NEAR steps on each side: a line whose older readings are hourly and newer ones five-minutely isn't broken where one meets the other, and a
+    reading or two alone in a long outage doesn't bridge it), so a time without readings (a sensor offline) is blank, not bridged by a
+    straight line."""
+    steps = [b - a for a, b in zip(xs, xs[1:])]
+    if not steps:
+        return [(0, len(xs))]
+    usual = sorted(steps)[len(steps) // 2]
+    out, begin = [], 0
+    for i, d in enumerate(steps):
+        sides = [sorted(side) for side in (steps[max(0, i - NEAR):i], steps[i + 1:i + 1 + NEAR]) if side]
+        around = max((side[len(side) // 2] for side in sides), default=0)
+        if d > GAP_TIMES * usual and d > GAP_TIMES * around:
+            out.append((begin, i + 1))
+            begin = i + 1
+    return [*out, (begin, len(xs))]
+
+
 def _draw_lines(ax: Axes, lines: list[Line], look: Look, first: int = 0, reading: str = "") -> list[tuple]:
     """Each line's low-to-high range behind it, then the line (crisp, no glow or fill) and a dot on its end: [(colour, xs, ys)].
+    A line is drawn in its stretches (runs): a time without readings is left blank, and a stretch of one reading is a dot.
     `first` is the colour index of the first line (the fallback colours cycle across a stack's panels)."""
     drawn = []
     dense = max(len(s.x) for s in lines) > 200
     for i, s in enumerate(lines, first):
         colour = _colour(s, i, reading)
         xs, ys = [float(x) for x in s.x], [float(y) for y in s.y]
-        if s.low:
-            ax.add(3, lambda s=s, colour=colour, xs=xs: ax.canvas.polygon(
-                [(ax.X(x), ax.Y(h)) for x, h in zip(xs, s.high)] + [(ax.X(x), ax.Y(lo)) for x, lo in zip(reversed(xs), reversed(s.low))],
-                colour, 0.2))
         w = 1.3 if len(lines) > 2 or s.low else 1.5 if dense else 2.2   # thinner where there are many lines, a band or many points
-        ax.add(4, lambda xs=xs, ys=ys, colour=colour, w=w: ax.canvas.line([(ax.X(x), ax.Y(y)) for x, y in zip(xs, ys)], colour, w))
+        for a, b in runs(xs):
+            if s.low and b - a > 1:
+                ax.add(3, lambda s=s, colour=colour, xs=xs[a:b], hi=s.high[a:b], lo=s.low[a:b]: ax.canvas.polygon(
+                    [(ax.X(x), ax.Y(h)) for x, h in zip(xs, hi)] + [(ax.X(x), ax.Y(v)) for x, v in zip(reversed(xs), reversed(lo))],
+                    colour, 0.2))
+            if b - a > 1:
+                ax.add(4, lambda xs=xs[a:b], ys=ys[a:b], colour=colour, w=w: ax.canvas.line([(ax.X(x), ax.Y(y)) for x, y in zip(xs, ys)], colour, w))
+            elif b < len(xs):   # one reading alone (the last has the end's dot)
+                ax.add(4, lambda x=xs[a], y=ys[a], colour=colour, w=w: ax.canvas.dot(ax.X(x), ax.Y(y), w * 1.6, colour))
         _dot(ax, xs[-1], ys[-1], colour, look.end_dot, look.end_rim, 5)
         drawn.append((colour, xs, ys))
     return drawn

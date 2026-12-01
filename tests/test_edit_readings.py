@@ -155,3 +155,19 @@ def test_at_takes_in_every_reading_that_holds_that_time_the_hour_and_the_minutes
     assert values[1, "1hour", SPIKE - 1500] == 420.0 and values[1, "5min", SPIKE] == 416.1
     edit_readings.change(storage, "air", "co2", values)
     assert not edit_readings.matches(storage, "air", "co2", None, None, 700.0, None)        # nothing left over 700, band or value
+
+
+def test_a_sources_rows_of_a_time_are_taken_out_and_the_days_follow(storage):
+    from lib.storage.catalogue import HOME_ASSISTANT
+    held = [{"ts": BASE + 86400 + 300 * i, "co2": 900.0, "pm2_5": 7.0} for i in range(12)]   # an outage Home Assistant filled with one value
+    with storage.writer.transaction() as w:
+        w.put(w.air_sensor("42"), "5min", held, HOME_ASSISTANT)
+        w.put(w.air_sensor("42"), "5min", [{"ts": BASE + 86400 + 3600, "co2": 410.0, "pm2_5": 3.0}], BOT)   # ecobot-mcp's own after it
+    found = edit_readings.matches(storage, "air", "co2", BASE, BASE + 3 * 86400, None, None, src=edit_readings.SOURCES["home_assistant"])
+    assert [f[2] for f in found] == [r["ts"] for r in held]                          # Home Assistant's alone
+    assert storage.read_now(lambda r: r.days("air", [1], DAY.replace(day=28), DAY.replace(day=28)))[1].hi["co2"][0] == 900.0
+    edit_readings.delete(storage, "air", found)
+    rows = storage.read_now(lambda r: r.rows("air", [1], "5min", BASE + 86400, BASE + 2 * 86400))[1]
+    assert list(rows.ts) == [BASE + 86400 + 3600] and rows.values["pm2_5"] == [3.0]   # every reading of those rows gone; ecobot-mcp's stays
+    assert storage.read_now(lambda r: r.days("air", [1], DAY.replace(day=28), DAY.replace(day=28)))[1].hi["co2"][0] == 410.0
+    assert co2(storage, SPIKE)[0] == 1604.9                                          # the other day's as it was

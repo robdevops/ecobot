@@ -33,6 +33,23 @@ async def safely(fn: Callable[..., Awaitable], *args):
         log.warning("%s failed: %s: %s", getattr(fn, "__qualname__", fn), type(e).__name__, e, exc_info=isinstance(e, BUGS))
 
 
+_closing: set = set()   # the closes close_soon started on the running loop, kept until done (a task nobody holds may be collected)
+
+
+def close_soon(*closers: Callable[[], Awaitable]):
+    """Await each of these closes where nothing can be awaited (a constructor that fails, letting go of what it had made): on the running
+    loop, in the background, else at once on a loop of its own. Never raises (a failure is logged, as safely's)."""
+    for fn in closers:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(safely(fn))
+            continue
+        task = loop.create_task(safely(fn))
+        _closing.add(task)
+        task.add_done_callback(_closing.discard)
+
+
 async def every(delay: float | Callable[[], float], fn: Callable[[], Awaitable]):
     """Call fn now, then again after `delay` seconds (or as many as delay() says each time), until cancelled."""
     while True:

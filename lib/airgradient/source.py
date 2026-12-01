@@ -32,8 +32,8 @@ import httpx
 
 from ..captions import CHART_HINT, wants_chart
 from ..config import Config
+from ..homeassistant import HomeAssistant
 from ..sources import Source
-from ..ecowitt.homeassistant import HomeAssistant
 from ..ecowitt.live import BUCKET
 from ..ecowitt.query import KEEP_HOURS, MINUTE_HOURS
 from ..lines import RANGE_KEEP_DAYS, Plotted, Sample, build_line, readings_mean
@@ -44,7 +44,7 @@ from ..storage.catalogue import BOT, CLOUD, HOME_ASSISTANT
 from ..tls import ssl_context
 from ..timeutil import day_bounds, day_text, local_date, local_epoch, parse_local, to_local, when
 from ..tools import Turn
-from ..warm import Warmer
+from ..warm import Warmer, close_soon
 from . import metrics
 from .metrics import AIR_PANELS, ALL_METRICS, EXTRA, EXTRA_LABELS, EXTRA_UNITS, MARK_LOW, LABELS, METRICS, STORED, normalise, AQI_FROM, particle_aqi, rating, value_of, without_spikes
 from .homeassistant import (ANCHORS, MIN_COMPARED, checked, entity_ids, find_prefix, live as ha_live, minutes as ha_minutes, ranges as ha_ranges,
@@ -94,20 +94,30 @@ class AirGradient(Source):
 
     name = "AirGradient"
 
-    def __init__(self, cfg: Config, transport=None, ha: HomeAssistant | None = None, storage: Storage | None = None,
-                 owned: bool | None = None):
-        """ha: the weather station's Home Assistant client, shared (so a failing Home Assistant is said once); else one of its own when
-        Home Assistant is set. storage: ecobot-mcp's file (lib/storage), the station's, shared; without one the source opens it itself.
-        owned: the file is this source's to close (so when it opened it, or no station has it)."""
+    def __init__(self, cfg: Config, transport=None, ha: HomeAssistant | None = None, storage: Storage | None = None):
+        """ha: the process's Home Assistant client, shared with the weather station (so a failing Home Assistant is said once), held and
+        let go of at close; else one of its own when Home Assistant is set. storage: ecobot-mcp's file (lib/storage), the station's, shared:
+        held, and let go of at close, as the station does; without one the source opens it itself. A constructor that fails lets go of
+        the file, and closes its clients, before it raises."""
         self.loc, self.tz = cfg.airgradient_location or "local", cfg.tz   # (the stored readings are kept under this)
         self.token = cfg.airgradient_token
         self.cloud = cfg.airgradient_cloud    # without an account (or with MCP_AIRGRADIENT_SOURCE saying not) the cloud is never asked
         self.link = ("live dashboard", cfg.airgradient_dashboard) if cfg.airgradient_dashboard else None
-        self.client = httpx.AsyncClient(timeout=15, transport=transport, verify=ssl_context())
-        self.local = LocalSensor(cfg.airgradient_local_url, cloud=self.cloud) if cfg.airgradient_local else None   # the monitor's own server
-        owned = (storage is None) if owned is None else owned
-        storage = storage or Storage(cfg.storage_path, cfg.tz)
-        self.store = AirReadings(storage, self.loc, self.tz, owned)
+        storage = storage.held() if storage is not None else Storage(cfg.storage_path, cfg.tz)
+        self.client: httpx.AsyncClient | None = None
+        self.local: LocalSensor | None = None
+        try:
+            self.client = httpx.AsyncClient(timeout=15, transport=transport, verify=ssl_context())
+            self.local = LocalSensor(cfg.airgradient_local_url, cloud=self.cloud) if cfg.airgradient_local else None   # the monitor's own server
+            self._made(cfg, storage, ha)
+        except BaseException:   # (nothing is left held or open by a sensor that was never made)
+            storage.close()
+            close_soon(*(close for close in (self.client and self.client.aclose, self.local and self.local.close) if close))
+            raise
+
+    def _made(self, cfg: Config, storage: Storage, ha: HomeAssistant | None):
+        """The rest of the constructor, with the file held (its client of Home Assistant taken last)."""
+        self.store = AirReadings(storage, self.loc, self.tz, owned=True)
         self._current: tuple[dict, float] | None = None       # (raw row, fetched at)
         self._names: dict = {}                                # the sensor's name and type, from the last cloud reading
         self._recent: dict[date, tuple[list[dict], float]] = {}  # today / just-finished days, refreshed
@@ -115,12 +125,12 @@ class AirGradient(Source):
         self.requests = 0
         self.warmer = Warmer(self.warm, SAMPLE_SECONDS) if self.local else Warmer(self.warm)   # (Home Assistant's states too, once found)
         self._bucket: tuple[int, list[dict]] | None = None   # the bucket being averaged: (its start, the readings so far)
+        self._ha_stamp = 0.0                                  # the time of the last of Home Assistant's readings recorded (one isn't recorded twice)
         self._bucket_src = BOT                                # ... and whose readings they are (the monitor's, or Home Assistant's states)
         self._sampled: bool | None = None                     # did the last sample find a reading (the monitor's or Home Assistant's)?
         self._gap_tried: dict[date, float] = {}               # when the cloud was last asked to fill a gap in a day
-        self.ha = (ha or (HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token) if cfg.homeassistant else None)
-                   if cfg.airgradient_source in ("auto", "homeassistant") else None)   # (a client passed is the station's, shared)
-        self._own_ha = ha is None and self.ha is not None
+        self.ha = ((ha.held() if ha else HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token) if cfg.homeassistant else None)
+                   if cfg.airgradient_source in ("auto", "homeassistant") else None)
         self._ha_ids: dict[str, str] | None = None            # Home Assistant's entities of the monitor (entity id -> metric), once found
         self._ha_ok: bool | None = None                       # Home Assistant's history: None until first read
         self._ha_said: set[str] = set()                       # what was said once about it: no sensor, a metric that is another variant
@@ -215,9 +225,11 @@ class AirGradient(Source):
         return line + "".join(f"; {n}" for n in notes)
 
     async def close(self):
-        await super().close()
-        if self._own_ha:
-            await self.ha.close()
+        try:
+            await super().close()
+        finally:   # (the shared client is let go of even when the rest of the close fails)
+            if self.ha is not None:
+                await self.ha.close()
 
     async def _ha_entities(self, states: list[dict] | None = None) -> dict[str, str] | None:
         """Home Assistant's entities of the monitor (entity id -> metric), found once by their names (homeassistant.find_prefix: the one
@@ -265,7 +277,7 @@ class AirGradient(Source):
             for chunk in range(start, int(now), 86400):   # a day a request
                 until = min(chunk + 86400, now)
                 history = await self.ha.history(list(ids), chunk - BUCKET, until)
-                for name, got in ha_ranges(history, ids, self.ha.units, chunk, until - 1, now).items():
+                for name, got in ha_ranges(history, ids, self.ha.units, chunk, until - 1, now, BUCKET).items():
                     found.setdefault(name, {}).update(got)
                 if until > minutes_from:
                     minutes += ha_minutes(history, ids, self.ha.units, max(chunk, minutes_from), until - 1, now)
@@ -449,6 +461,14 @@ class AirGradient(Source):
         now = time.time()
         self._current, self._fresh = (row, now), True
         await self._keep()
+        if src == HOME_ASSISTANT:   # Home Assistant's is a reading of when the monitor last reported it: filed then, and once
+            try:
+                at = min(now, datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp())
+            except (KeyError, AttributeError, ValueError):
+                at = now
+            if at <= self._ha_stamp:
+                return True
+            self._ha_stamp, now = at, at
         bucket = int(now) // BUCKET * BUCKET
         if self._bucket and (self._bucket[0] != bucket or self._bucket_src != src):
             await self._flush_bucket()

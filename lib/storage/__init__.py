@@ -103,6 +103,7 @@ class Storage:
         self.writer, self.reader = Writer(self), Reader(self)
         self._write_pool = ThreadPoolExecutor(1, thread_name_prefix="storage-write")
         self._read_pool = ThreadPoolExecutor(1, thread_name_prefix="storage-read")
+        self._holders = 1                     # its opener; held() adds one (a source sharing the file), each close() lets go of one
         if (zone := self.reader.meta("tz")) is None:
             with self.writer.transaction():
                 self.writer.set_meta("tz", str(getattr(tz, "key", tz)))
@@ -144,7 +145,17 @@ class Storage:
         """{Ecowitt group: sensor} of one station."""
         return {s.external: s for s in self.sensors.all(device=mac) if s.kind != AIR[0]}
 
+    def held(self) -> "Storage":
+        """This file, taken by one more holder (a source sharing it), which closes it once as its opener does: so one that fails to start
+        and is closed lets go of its own hold only, and the file stays open for the others."""
+        self._holders += 1
+        return self
+
     def close(self):
+        """Let go of it: closed once the last holder has (a close after that does nothing)."""
+        self._holders -= 1
+        if self._holders != 0:
+            return
         self._write_pool.shutdown(wait=True)
         self._read_pool.shutdown(wait=True)
         if not self.bulk:

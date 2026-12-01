@@ -33,6 +33,7 @@ from lib.alerts.store import AlertStore
 from lib.compose import Composer
 from lib.config import Config
 from lib.ecowitt import Archive, Ecowitt
+from lib.homeassistant import HomeAssistant
 from lib.ecowitt.source import HA_IMPORT_SECONDS
 from lib.forecast import Forecast
 from lib.logs import BUGS
@@ -81,6 +82,10 @@ async def start_sources(cfg: Config) -> tuple[list[Source], Config]:
             if source is not None:
                 await safely(source.close)
             return None
+        except BaseException:   # (cancelled as it started: the source made is closed, so it holds nothing, then the cancel goes on)
+            if source is not None:
+                await safely(source.close)
+            raise
         finally:
             took[kind.name] = time.monotonic() - started
     storage = None
@@ -90,26 +95,34 @@ async def start_sources(cfg: Config) -> tuple[list[Source], Config]:
         except Exception as e:
             log.error("The history file %s couldn't be opened (%s: %s) - continuing without the weather station and the air sensor",
                       cfg.storage_path, type(e).__name__, e, exc_info=isinstance(e, BUGS))
-    if cfg.ecowitt and storage is not None and (eco := await start(Ecowitt, cfg, storage=storage)):
-        sources.append(eco)
-    eco = sources[0] if sources else None
-    if eco and str(eco.tz) != str(cfg.tz):
-        if os.getenv("TZ"):
-            log.warning("TZ=%s is not the weather station's time zone; using the station's, %s", os.getenv("TZ"), eco.tz)
-        cfg = dataclasses.replace(cfg, tz=eco.tz)
-    if not getattr(cfg.tz, "key", None):
-        log.warning("The time zone has no name, only an offset (%s), so daylight saving will put the times out: set TZ, "
-                    "e.g. TZ=Australia/Melbourne", cfg.tz)
-    starts = []
-    if cfg.airgradient and storage is not None:   # (one file and one Home Assistant client for both; the file is the station's to close, else the sensor's)
-        starts.append(start(AirGradient, cfg, storage=storage, owned=eco is None, **({"ha": eco.ha} if eco and eco.ha else {})))
-    if cfg.pollen:
-        starts.append(start(Pollen, cfg))
-    if cfg.forecast:
-        starts.append(start(Forecast, cfg, eco.location or (lambda: eco.location) if eco else None))
-    sources += [s for s in await asyncio.gather(*starts) if s is not None]   # (in this order, whichever answers first)
-    if storage is not None and not sources:
-        storage.close()
+    # One Home Assistant client for both (its connections, its shared /api/states answer, its outage said once), and one file: each source
+    # holds them and lets go of them at its close; this function's own holds are let go of once the sources have started, whatever
+    # happened (closing them if no source took them)
+    ha = HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token) if cfg.homeassistant and storage is not None else None
+    try:
+        if cfg.ecowitt and storage is not None and (eco := await start(Ecowitt, cfg, storage=storage, ha=ha)):
+            sources.append(eco)
+        eco = sources[0] if sources else None
+        if eco and str(eco.tz) != str(cfg.tz):
+            if os.getenv("TZ"):
+                log.warning("TZ=%s is not the weather station's time zone; using the station's, %s", os.getenv("TZ"), eco.tz)
+            cfg = dataclasses.replace(cfg, tz=eco.tz)
+        if not getattr(cfg.tz, "key", None):
+            log.warning("The time zone has no name, only an offset (%s), so daylight saving will put the times out: set TZ, "
+                        "e.g. TZ=Australia/Melbourne", cfg.tz)
+        starts = []
+        if cfg.airgradient and storage is not None:
+            starts.append(start(AirGradient, cfg, storage=storage, ha=ha))
+        if cfg.pollen:
+            starts.append(start(Pollen, cfg))
+        if cfg.forecast:
+            starts.append(start(Forecast, cfg, eco.location or (lambda: eco.location) if eco else None))
+        sources += [s for s in await asyncio.gather(*starts) if s is not None]   # (in this order, whichever answers first)
+    finally:
+        if storage is not None:
+            storage.close()
+        if ha is not None:
+            await ha.close()
     if took:
         log.debug("Sources started in %.1fs: %s", sum(took.values()), ", ".join(f"{name} {seconds:.1f}" for name, seconds in took.items()))
     return sources, cfg

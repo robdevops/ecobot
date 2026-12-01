@@ -81,7 +81,7 @@ async def world(tmp_path, archived_cache, data=None, *, air=True, station=True, 
     sensor = None
     if air:
         transport, _ = air_transport()
-        sensor = AirGradient(config(tmp_path), transport=transport, storage=eco.storage, owned=False)
+        sensor = AirGradient(config(tmp_path), transport=transport, storage=eco.storage)
         await sensor.start()
     ctx = Context(eco=eco if station else None, air=sensor)
     if catalogue == "file":
