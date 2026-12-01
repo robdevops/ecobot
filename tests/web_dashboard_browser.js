@@ -14,6 +14,8 @@
 //     needle}), waits for a line on stdin (the test has given it a reading, or taken it away), then, once its label changes, samples it
 //     every frame for 1.5 s and prints {before, after, frames: [{opacity, number}], same_tile, compass: [before, after] (compassLook),
 //     pressure (dialsLook's), errors}.
+//   node web_dashboard_browser.js URL --arrows JSON: the page at 1024x768 once for each tendency in the JSON list, the Atmospheric pressure
+//     tile given it; prints [{tendency, hpa, inhg (dialsLook's pressure, in hPa and with inHg pressed), errors}].
 //   node web_dashboard_browser.js URL --arrange PART: the page at 1024x768 with a mouse, a part of the arranging (arrangeMode):
 //     "dragged" (dragging to reorder, the drag's text zones, the grip and the × on mouseover, the tiles' see-through look), "hidden"
 //     (the ×, the remove zone, the reset link, the preferences across a reload), "prefs" (the preferences corrupt or from elsewhere (a
@@ -124,6 +126,23 @@ async function sizes(browser, url, shots, wanted) {
     })), errors };
     await handsSettled(page);
     report[name].hands = await handsLook(page);   // the dials' thin red hands: today's highest
+    report[name].common = await page.evaluate(() => {   // the Wind direction tile's table (the most common direction) beside the Wind tile's own, in each one's classes and look
+      const tiles = Object.fromEntries([...document.querySelectorAll("#grid .tile")].map((t) => [t.querySelector(".title").textContent, t]));
+      const look = (e) => ({cls: e.className, size: getComputedStyle(e).fontSize, weight: getComputedStyle(e).fontWeight, h: e.style.height, w: e.style.width,
+                            bg: getComputedStyle(e).backgroundColor, colour: getComputedStyle(e).color, radius: getComputedStyle(e).borderRadius});
+      const top = (e) => e.getBoundingClientRect().top, t = tiles["Wind direction"], w = tiles["Wind"];
+      const heads = [...t.querySelectorAll(".chip.head")], rows = [...t.querySelectorAll(".chip.row")], figs = [...t.querySelectorAll(".figure")];
+      const wHeads = [...w.querySelectorAll(".chip.head")], wRows = [...w.querySelectorAll(".chip.row")], wFigs = [...w.querySelectorAll(".figure")];
+      return {heads: heads.map((e) => e.textContent), headLook: look(heads[0]), windHeadLook: look(wHeads[0]),
+              labels: rows.map((e) => e.textContent), labelLooks: rows.map(look), windLabelLooks: wRows.map(look),
+              values: figs.map((e) => e.textContent), valueLooks: figs.map(look), windValueLooks: wFigs.slice(0, 3).map(look),
+              units: t.querySelectorAll(".unit").length,
+              tops: [heads[0], ...rows].map(top), windTops: [wHeads[0], ...wRows].map(top), tileTop: top(t), windTileTop: top(w),
+              lefts: rows.map((e) => e.getBoundingClientRect().left - t.getBoundingClientRect().left), windLefts: wRows.map((e) => e.getBoundingClientRect().left - w.getBoundingClientRect().left),
+              figLefts: figs.map((e) => e.getBoundingClientRect().left - t.getBoundingClientRect().left), windFigLeft: wFigs[0].getBoundingClientRect().left - w.getBoundingClientRect().left,
+              tile: t.getBoundingClientRect().toJSON(), wind: w.getBoundingClientRect().toJSON(), windHeads: wHeads.length, windFigures: wFigs.length,
+              area: !!t.querySelector(".tablearea"), tall: [...document.querySelectorAll("#grid .tile.tall")].length};
+    });
     report[name].headColours = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#grid .tile")].map((t) =>   // every
       [t.querySelector(".title").textContent, [...t.querySelectorAll(".chip.head")].map((e) => [e.textContent, getComputedStyle(e).backgroundColor])])));   // table's heads
     await compassSettled(page);
@@ -236,7 +255,7 @@ const dialsLook = (page) => page.evaluate(() => Object.fromEntries([...document.
       const m = c.measureText(reading.textContent), y = n(reading, "y"), inkRight = n(reading, "x") + m.actualBoundingBoxRight;
       const along = [];
       if (shown && path.getAttribute("d")) for (let s = 0, len = path.getTotalLength(); s <= len; s += 1) { const q = path.getPointAtLength(s); along.push([q.x, q.y]); }
-      arrow = { shown, way: g.dataset.way, d: path.getAttribute("d"), stroke: getComputedStyle(path).stroke, fill: getComputedStyle(g).fill,
+      arrow = { shown, way: g.dataset.way, cls: g.dataset.class, d: path.getAttribute("d"), stroke: getComputedStyle(path).stroke, fill: getComputedStyle(g).fill,
                 width: parseFloat(getComputedStyle(path).strokeWidth), box: shown ? box(path) : null, along,
                 hubWidth: n(hub, "stroke-width"), reading: box(reading), inkRight, ink: [y - m.actualBoundingBoxAscent, y + m.actualBoundingBoxDescent],
                 ring: [n(ring, "cx"), n(ring, "cy"), n(ring, "r"), n(ring, "stroke-width")], hub: box(hub),
@@ -279,8 +298,15 @@ const compassLook = (page) => page.evaluate(() => {
            petals: [...t.querySelectorAll("svg .rose .petal")].map((e) => {
              const [x, y] = e.getAttribute("d").match(/L([-\d.]+),([-\d.]+)/).slice(1).map(Number), c = getComputedStyle(e);
              return { point: e.dataset.point, share: Number(e.dataset.share), reach: Math.hypot(x - cx, y - cy), colour: c.fill,
-                      opacity: Number(c.fillOpacity) };
+                      opacity: Number(c.fillOpacity), fill: e.getAttribute("fill"), stroke: e.getAttribute("stroke") };
            }),
+           // (the rose's gradients: id, units, centre and radius in its own px, stops [offset, colour, opacity]; any pattern in it)
+           fades: [...t.querySelectorAll("svg .rose radialGradient")].map((g) => ({
+             id: g.id, units: g.getAttribute("gradientUnits"), cx: Number(g.getAttribute("cx")), cy: Number(g.getAttribute("cy")),
+             r: Number(g.getAttribute("r")), stops: [...g.querySelectorAll("stop")].map((s) => [Number(s.getAttribute("offset")),
+               getComputedStyle(s).stopColor, Number(s.getAttribute("stop-opacity"))]) })),
+           patterns: t.querySelectorAll("svg pattern, svg .rose [fill*=pattern]").length,
+           ringCentre: [cx, cy],
            // (its needle's two ends: their fill and how opaque, their size in its own px (the shape's box, not turned) and on the window)
            ends: [".head", ".tail"].map((k) => {
              const e = t.querySelector(`.needle ${k}`), c = getComputedStyle(e), b = e.getBBox();
@@ -340,6 +366,34 @@ async function live(browser, url) {
   const pressureSame = await page.evaluate(() => window.__pressure.isConnected && window.__pressure === window.__pressureTile().querySelector("g.tendency"));
   const pressure = { ...(await dialsLook(page))["Atmospheric pressure"], same: pressureSame };   // (its arrow turned in place)
   process.stdout.write(JSON.stringify({ label: await label(), same_page: same, same_tile: sameTile, shown, compass, hands, pressure, errors }) + "\n");
+}
+
+// --arrows JSON: for each tendency given (null or {change, way, class}), a fresh page whose data's Atmospheric pressure tile carries it (the
+// page's fetch altered on the way: the server's own is tested apart), the pressure's dialsLook in hPa and again with inHg pressed.
+async function arrowsMode(browser, url, wanted) {
+  const out = [];
+  for (const tendency of JSON.parse(wanted)) {
+    const init = { fn: (t) => {
+      const real = window.fetch.bind(window);
+      window.fetch = async (u, o) => {
+        const r = await real(u, o);
+        if (!/\/data(\?|$)/.test(String(u))) return r;
+        const j = await r.clone().json();
+        for (const tile of j.tiles || []) if (tile.title === "Atmospheric pressure") tile.tendency = t;
+        return new Response(JSON.stringify(j), { status: r.status, headers: { "content-type": "application/json" } });
+      };
+    }, arg: tendency };
+    const { context, page, errors } = await open(browser, url, 1024, 768, { init });
+    await page.evaluate(() => document.fonts.ready);
+    await calm(page, 3000);
+    const hpa = (await dialsLook(page))["Atmospheric pressure"];
+    await page.evaluate(() => document.querySelector("#units button[data-unit='inHg']").click());
+    await calm(page, 500);
+    const inhg = (await dialsLook(page))["Atmospheric pressure"];
+    out.push({ tendency, hpa, inhg, errors });
+    await context.close();
+  }
+  process.stdout.write(JSON.stringify(out));
 }
 
 async function arrive(browser, url, title) {
@@ -1392,7 +1446,7 @@ async function weatherPage(browser, url, options = {}) {
   const state = { readings: {} };
   const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, ...(options.context || {}) });
   await context.addInitScript(([pace, driven, seed]) => {   // (every frame the page asks for, counted; and every fetch's data read)
-    window.__skyTest = { step: pace === 1 ? 1 / 30 : 0.1, driven, seed };
+    window.__skyTest = { step: pace === 1 ? 1 / 30 : 0.1, driven, seed, time: 720 };   // (time: midday, beams straight down, whatever the clock)
     const port = new MessageChannel(), queued = [];
     port.port1.onmessage = () => queued.shift()();
     window.__next = driven ? (f) => { Sky.advance(1); queued.push(f); port.port2.postMessage(0); } : (f) => requestAnimationFrame(f);
@@ -1422,6 +1476,8 @@ async function weatherPage(browser, url, options = {}) {
     const readings = { "AQI": 40, ...state.readings };
     for (const t of data.tiles) if (t.title in readings) t.value = readings[t.title];
     if ("rain_rate" in readings) data.rain_rate = readings.rain_rate;
+    data.pm25 = "pm25" in readings ? readings.pm25 : null;                      // (the air sensor's PM2.5: none unless given)
+    data.flood = "flood" in readings ? { depth: readings.flood } : null;        // (the server's leaky bucket: none unless given)
     if ("gust" in readings) data.gust = readings.gust;              // (the gust now, km/h)
     if (readings.asOf) data.as_of = { ...data.as_of, time: readings.asOf };   // (a new reading: its time)
     if (readings.high) Object.assign(data.today_highs, readings.high);   // (the red hands': today's highest)
@@ -1566,46 +1622,134 @@ const gridShare = (page) => page.evaluate(() => {
   for (const b of by.values()) { const all = b.reduce((s, v) => s + v, 0); if (all > n) { n = all; bins = b; } }
   return { share: [...bins].sort((a, b) => b - a).slice(0, 4).reduce((s, v) => s + v, 0) / Math.max(n, 1), n };
 });
-// The haze alone (faded in), at each band in turn, 1 to 5, once its clouds are lit in the band's shades and done fading in or out:
-// the share of the canvas drawn (its cover) and its mean alpha (0-255), its strongest regular pattern (gridPeak), and each cloud's
-// look as lit (on show: the mean light of its upper half and of its lower). Then on a clock 4 times as fast, the haze 5 with no wind,
-// then with it (faded in): over 20 frames its motes' moves and its clouds' (each the same one, not come in again at the right), how
-// many went left, right, their mean speed leftward (px/s of the weather's time); and its drift's (slide), the same
+// The haze alone (faded in), at each band in turn, 1 to 5, once it is baked: of the canvas drawn, the share covered (its cover) and its
+// mean alpha (0-255), its strongest regular pattern (gridPeak), the mean colour of what is drawn (by its alpha) and its luminance, the
+// luminance (by alpha) of the upper half and of the lower, and how far the density runs along the canvas against across it: the
+// autocorrelation's sum over lags 1 to 24 of the alpha (its mean taken out) along each row, and down each column. Then on a clock 4 times
+// as fast, Hazardous: with no wind (still: the picture and slide unchanged 2 s apart, and again after a minute), with the live wind at 3, 40
+// and 25 (gusting 40) km/h (each: the pan's px/s and speed, the picture's best sideways shift, rows down, and the share of pixels
+// matching exactly there, the motes' mean move and spread, the bakes before and after), a minute of it in steps, the wind turned (mirrored),
+// a band change (the bakes, the cross-fade), the baked image's seam; and Hazardous's cost a frame (ms)
 const hazeSeen = async (page) => {
   const out = { levels: [] };
   for (let level = 1; level <= 5; level++) {
     await page.evaluate((level) => document.dispatchEvent(new CustomEvent("ecobot-fx", { detail: { haze: level } })), level);
     await driveUntil(page, (level) => { const h = Sky.state().haze; return h.level === level && !h.pending && !h.settling; }, level);
+    await drive(page, 12);
     const seen = await page.evaluate(() => {
       const c = document.querySelector("#sky canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, h = Sky.state().haze;
+      const w = c.width, rows = c.height;
       let drawn = 0, alpha = 0;
-      for (let i = 3; i < d.length; i += 4) { drawn += d[i] > 0; alpha += d[i]; }
-      const looks = h.clouds.filter(([, , x, y, w, hh]) => x < c.width && x + w > 0 && y < c.height && y + hh > 0).map(([id]) => h.look(id));
-      return { level: h.level, cover: drawn / (d.length / 4), mean: alpha / (d.length / 4), looks: looks.filter(Boolean).map((l) => [l.upper, l.lower]) };
+      const sum = [0, 0, 0], half = [[0, 0], [0, 0]];
+      const a = new Float32Array(w * rows);
+      for (let y = 0; y < rows; y++) for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4, v = d[i + 3];
+        a[y * w + x] = v;
+        drawn += v > 0; alpha += v;
+        const lum = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+        for (let k = 0; k < 3; k++) sum[k] += d[i + k] * v;
+        const part = half[y < rows / 2 ? 0 : 1];
+        part[0] += lum * v; part[1] += v;
+      }
+      const all = Math.max(alpha, 1e-6), mean = alpha / a.length;
+      let variance = 0;
+      for (let i = 0; i < a.length; i++) variance += (a[i] - mean) ** 2;
+      const along = (dx, dy) => {   // (the autocorrelation summed over lags 1-24 in that direction, over the variance)
+        let total = 0;
+        for (let lag = 1; lag <= 24; lag++) {
+          let s = 0;
+          for (let y = 0; y < rows - lag * dy; y++) for (let x = 0; x < w - lag * dx; x++) s += (a[y * w + x] - mean) * (a[(y + lag * dy) * w + x + lag * dx] - mean);
+          total += s / variance;
+        }
+        return total;
+      };
+      const rgb = sum.map((v) => v / all);
+      return { level: h.level, cover: drawn / a.length, mean, rgb, lum: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2],
+               upper: half[0][0] / Math.max(half[0][1], 1e-6), lower: half[1][0] / Math.max(half[1][1], 1e-6),
+               acrossX: along(1, 0), acrossY: along(0, 1), tint: h.tint };
     });
     seen.grid = (await gridPeak(page)).ratio;
     out.levels.push(seen);
   }
-  return page.evaluate(async (out) => {
-    const frames = (n) => new Promise((resolve) => { const end = Sky.state().frames + n; const on = () => Sky.state().frames >= end ? resolve() : __next(on); on(); });
-    const fx = (detail) => document.dispatchEvent(new CustomEvent("ecobot-fx", { detail }));
+  out.cost = await frameCost(page);   // (Hazardous, alone: the script's ms a frame)
+  return page.evaluate((out) => {
     Sky.timeScale(4);
-    const moved = (a, b, dt, key, at) => {   // (at: where its x is in each entry)
-      const was = new Map(a[key].map((m) => [m[0], m[at]])), dx = [];
-      for (const m of b[key]) if (was.has(m[0])) dx.push(m[at] - was.get(m[0]));
-      return { n: dx.length, left: dx.filter((v) => v < 0).length, right: dx.filter((v) => v > 0).length,
-               speed: -dx.reduce((s, v) => s + v, 0) / Math.max(dx.length, 1) / dt };
+    const fx = (detail) => document.dispatchEvent(new CustomEvent("ecobot-fx", { detail }));
+    const picture = () => { const c = document.querySelector("#sky canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; return { w: c.width, h: c.height, d: Uint8ClampedArray.from(d) }; };
+    const same = (p, q) => p.d.length === q.d.length && p.d.every((v, i) => v === q.d[i]);
+    // (the shift, leftward positive, and the down-shift at which q matches p best, over lags up to `reach` across and 3 down: q(x, y) = p(x + s, y + t); with the share of the pixels that match exactly there)
+    const shifted = (p, q, reach) => {
+      let best = null;
+      for (let t = -3; t <= 3; t++) for (let s = -reach; s <= reach; s++) {
+        let n = 0, hit = 0;
+        for (let y = Math.max(0, -t); y < Math.min(p.h, p.h - t); y += 2) for (let x = Math.max(0, -s); x < Math.min(p.w, p.w - s); x += 2) {
+          const i = ((y + t) * p.w + x + s) * 4, j = (y * p.w + x) * 4;
+          n++; if (p.d[i + 3] === q.d[j + 3] && p.d[i] === q.d[j] && p.d[i + 1] === q.d[j + 1]) hit++;
+        }
+        if (!best || hit / n > best.share) best = { s, t, share: hit / n };
+      }
+      return best;
     };
-    const moves = async () => {
-      const a = Sky.state();
-      await frames(20);
-      const b = Sky.state(), dt = b.clock - a.clock;
-      return { ...moved(a.haze, b.haze, dt, "motes", 1), clouds: moved(a.haze, b.haze, dt, "clouds", 2), slide: (b.haze.slide - a.haze.slide) / dt };
+    // (the weather's time: so many seconds on, in frames of 4 x 1/30 s)
+    const run = (seconds) => { const end = Sky.state().clock + seconds; let n = 0; while (Sky.state().clock < end && n++ < 20000) Sky.advance(1); };
+    const rows = (p) => { const r = new Float32Array(p.h); for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) r[y] += p.d[(y * p.w + x) * 4 + 3] / p.w; return r; };
+    const correlation = (a, b) => {
+      const m = (v) => v.reduce((s, x) => s + x, 0) / v.length, ma = m(a), mb = m(b);
+      let sab = 0, saa = 0, sbb = 0;
+      for (let i = 0; i < a.length; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2; }
+      return sab / Math.sqrt(saa * sbb);
     };
-    out.calm = await moves();
-    fx({ haze: 5, wind: 1 });
-    await frames(15);   // (the wind faded in: 1.5 s of the weather's time)
-    out.windy = await moves();
+    const motion = (seconds, reach) => {   // the weather's `seconds`: its slide, picture, motes and bakes before and after
+      const a = Sky.state(), was = picture();
+      run(seconds);
+      const b = Sky.state(), now = picture(), dt = b.clock - a.clock;
+      const kept = new Map(a.haze.motes.map((m) => [m[0], m])), dx = [], dy = [];
+      for (const m of b.haze.motes) if (kept.has(m[0])) { dx.push(m[1] - kept.get(m[0])[1]); dy.push(m[2] - kept.get(m[0])[2]); }
+      const shift = shifted(was, now, reach);
+      return { dt, slide: b.haze.slide - a.haze.slide, rate: (b.haze.slide - a.haze.slide) / dt, speed: b.haze.speed, renders: [a.haze.renders, b.haze.renders],
+               shift: shift.s, down: shift.t, match: shift.share, identical: same(was, now), motes: dx.length,
+               moteDx: dx.length ? dx.reduce((s, v) => s + v, 0) / dx.length : 0, moteSpread: dx.length ? Math.max(...dx) - Math.min(...dx) : 0, moteDy: dy.length ? Math.max(...dy.map(Math.abs)) : 0 };
+    };
+    // no wind at all (the live speed 0): perfectly still, 2 s apart, the motes too
+    Sky.setWindSpeed(0, 0);
+    run(40);   // (whatever wind the page had, low-passed away)
+    out.still = motion(2, 3);
+    run(60);
+    out.stillLong = motion(2, 3);
+    // wind at 3 km/h (gusting a little): a slow pan; and at 40 km/h; a pure sideways shift (the shift's best match at no rows down), the bake count unchanged
+    for (const [speed, gust, key, seconds] of [[3, 3, "light", 30], [40, 40, "strong", 12], [25, 40, "gusty", 12]]) {
+      Sky.setWindSpeed(speed, gust);
+      run(30);   // (the low-pass settled)
+      out[key] = motion(seconds, key === "light" ? 20 : 45);
+    }
+    // a minute of it at 40 km/h in steps: each step a pure shift again, and the rows' profile as it was
+    Sky.setWindSpeed(40, 40);
+    run(20);
+    const first = picture(), steps = [];
+    for (let i = 0; i < 6; i++) steps.push(motion(10, 45));
+    out.minute = { steps: steps.map((m) => ({ down: m.down, match: m.match, renders: m.renders })), rows: correlation(rows(first), rows(picture())) };
+    // the wind's other side: the pan reverses (the speed through 0 as the direction turns), no new bake; mirrored
+    const before = Sky.state().haze.renders;
+    Sky.setWind(1);
+    run(8);
+    out.mirrored = motion(10, 45);
+    out.mirrored.baked = Sky.state().haze.renders - before;
+    Sky.setWind(-1);
+    run(8);
+    // a new band: baked once more, cross-fading over about a second
+    Sky.setWindSpeed(0, 0);
+    run(30);
+    const baked = Sky.state().haze.renders;
+    fx({ haze: 3 });
+    let n = 0;
+    while (Sky.state().haze.level !== 3 && n++ < 100) Sky.advance(1);
+    Sky.advance(1);
+    const mid = Sky.state().haze;
+    n = 0;
+    while (Sky.state().haze.settling && n++ < 600) Sky.advance(1);
+    out.band = { baked: Sky.state().haze.renders - baked, mid: { settling: mid.settling, pending: mid.pending }, settled: Sky.state().haze.settling };
+    out.seam = Sky.state().haze.seam;
+    out.width = [Sky.state().haze.width, Sky.state().size[0]];
     Sky.timeScale(1);
     return out;
   }, out);
@@ -1667,70 +1811,631 @@ const rainSeen = (page, ms) => page.evaluate((ms) => new Promise((resolve) => {
     const columns = looks[0].map((_, i) => looks.map((c) => c[i]));
     resolve({ looks: looks.length, drops: looks.reduce((a, c) => a + c.reduce((x, y) => x + y, 0), 0) / looks.length,
               across: looks.reduce((a, c) => a + spread(c), 0) / looks.length,
+              profile: columns.map((c) => Math.round(c.reduce((x, y) => x + y, 0) / c.length * 10) / 10),
               overTime: columns.reduce((a, c) => a + spread(c), 0) / columns.length, vx: vx.reduce((a, b) => a + b, 0) / vx.length });
   };
   // (from 50 frames in, 1.5 s or more of the page's time: the effects faded in, the wind's gusts under way)
   const begun = () => Sky.clock().frames >= 50 ? look() : __next(begun);
   begun();
 }), ms);
-// The heat's red shafts on a driven page, with each of `levels` in turn (the effects on: {heat: its strength, 0.3 at 35 °C to 1
-// at 43 °C, and any others}), each 60 frames after it's set: Sky's heat probe (the UV's places, its shafts), the canvas's mean alpha
-// (0-1) and colour (alpha-weighted) over the window's top third, and its mean alpha and colour in the top 4 rows within 2 px of each
-// shown shaft's top and of each UV shaft's top (where it would be, unswayed); then, at the last level, 24 looks a second apart: each shaft's left as drawn
-const heatSeen = (page, levels) => page.evaluate(async (levels) => {
-  const c = document.querySelector("#sky canvas"), g = c.getContext("2d");
-  const looks = [];
-  for (const detail of levels) {
-    document.dispatchEvent(new CustomEvent("ecobot-fx", { detail }));
-    Sky.advance(60);
-    const h = Sky.state().heat, W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data;
-    const mean = (inside) => {
-      let n = 0, alpha = 0, rgb = [0, 0, 0];
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        if (!inside(x, y)) continue;
-        const i = (y * W + x) * 4, a = d[i + 3];
-        n++; alpha += a / 255;
-        rgb[0] += d[i] * a; rgb[1] += d[i + 1] * a; rgb[2] += d[i + 2] * a;
+// The sun (heat: the disc with its halo and flare; UV: the beams round it) on a driven page (?fx=heat,uv, 640x480). Prints, for the
+// tests: `arcs` (the sun's place every 5 minutes over the solstice and equinox days, from half an hour before sunrise to half an hour
+// after sunset: {m, day, x, y, r, t} and the window's size), `night` (the canvas's ink and the sun's day flag at 01:00 and 21:40),
+// `balls` (at heat 0.3 and 1, the ball's mean colour by distance from its centre, its centre, its half radius and ember) and `edges` (lit pixels on the edge of its box), `beams` (the probe's beams at
+// UV 11: count, widths against the sun's diameter), `amounts` (UV 5.9 to 12: the probe's amount, the violet pixels drawn), `alike`
+// (at five places of the sun: the beams' angles, lengths and strengths), `ends` (each beam's brightness along it from 0.5 to 1 of its
+// length, and the violet along the longest in the picture), `edge` (violet pixels in the window's outer ring), `flash` (the brightness
+// over 24 s: its dominant frequency, heat alone and with the UV), `grid` (the dither's grid power), `bakes` and `renders`
+const sunLook = async (page) => {
+  const fx = (detail) => page.evaluate((detail) => document.dispatchEvent(new CustomEvent("ecobot-fx", { detail })), detail);
+  const inPage = (f, arg) => page.evaluate(f, arg);
+  await page.evaluate(() => {
+    window.__c = document.querySelector("#sky canvas"); window.__g = window.__c.getContext("2d");
+    window.__grab = () => window.__g.getImageData(0, 0, window.__c.width, window.__c.height).data;
+    window.__day = (rise, set, noon, m) => { Sky.setSun({ rise, set, now: m, noon_el: noon }); Sky.setTime(m); };
+    window.__violet = (d) => { let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0) n += Math.max(0, d[i + 2] - d[i] - 10); return n; };   // (the violet drawn: how much bluer than red, summed)
+  });
+  const out = {};
+  await fx({ heat: 1, uv: 1 });
+  const DAYS = { summer: [354.36, 1241.24, 75.61], winter: [455.21, 1027.59, 28.74], equinox: [442.31, 1174.58, 52.81] };
+  await page.setViewportSize({ width: 1024, height: 768 });   // (its first row 73 px down: a strip of 24 art px for the arc)
+  await page.waitForTimeout(500);
+  out.arcs = await inPage((DAYS) => {
+    const run = {};
+    for (const [name, [rise, set, noon]] of Object.entries(DAYS)) {
+      run[name] = [];
+      for (let m = Math.floor(rise) - 30; m <= set + 30; m += 5) {
+        __day(rise, set, noon, m); Sky.advance(1);
+        const st = Sky.state(), s = st.heat.sun;
+        run[name].push({ m, day: s.day, x: s.x, y: s.y, r: s.r, t: s.t, size: st.heat.size, noon, band: s.band });
       }
-      return { alpha: alpha / Math.max(n, 1), colour: rgb.map((v) => Math.round(v / Math.max(alpha * 255, 1))) };
+    }
+    return run;
+  }, DAYS);
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.waitForTimeout(700);
+  // nothing at night (no ink on the canvas; no beams), the sun up at midday
+  out.night = await inPage(() => {
+    const seen = {};
+    for (const [name, m] of [["early", 60], ["late", 1300], ["noon", 798]]) {
+      __day(354.36, 1241.24, 75.61, m); Sky.setSunPosition(null, null); Sky.advance(60);
+      const d = __grab(); let ink = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) ink++;
+      seen[name] = { ink, day: Sky.state().heat.sun.day };
+    }
+    return seen;
+  });
+  // the ball (the UV off): at heat 0.3 and 1, the mean colour by whole pixels of distance from its centre (`lum`, `rgb`), its centre's
+  // colour, the radius of half its brightness (`half`), and the ember (the flare's field outside 1.2 R: its largest value `ember`);
+  // then the ball's field and the canvas on and beyond the edge of the ball's box (`edges`: lit pixels on its ring, in the window)
+  out.balls = [];
+  for (const level of [0.3, 1]) {
+    await fx({ heat: level, uv: 0 });
+    out.balls.push(await inPage(() => {
+      __day(354.36, 1241.24, 75.61, 798); Sky.advance(150);
+      const st = Sky.state(), s = st.heat.sun, d = __grab(), W = __c.width, n = Math.ceil(s.band.Rmax) + 8, sum = new Float64Array(n * 3), cnt = new Float64Array(n);
+      for (let y = Math.max(0, Math.floor(s.y - n)); y <= Math.min(__c.height - 1, Math.ceil(s.y + n)); y++) for (let x = Math.max(0, Math.floor(s.x - n)); x <= Math.min(W - 1, Math.ceil(s.x + n)); x++) {
+        const q = Math.floor(Math.hypot(x + 0.5 - s.x, y + 0.5 - s.y)); if (q >= n) continue;
+        const i = (y * W + x) * 4; for (let k = 0; k < 3; k++) sum[q * 3 + k] += d[i + k]; cnt[q]++;
+      }
+      const rgb = Array.from({ length: n }, (_, q) => [0, 1, 2].map((k) => sum[q * 3 + k] / Math.max(cnt[q], 1)));
+      const lum = rgb.map((c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+      const half = lum.findIndex((v) => v < 0.5 * lum[0]);
+      const f = st.heat.fields(); let ember = 0;
+      for (let y = 0; y < __c.height; y++) for (let x = 0; x < W; x++) if (Math.hypot(x - s.x, y - s.y) > 1.2 * s.r && f.R[y * W + x] > ember) ember = f.R[y * W + x];
+      return { level: st.heat.level, r: s.r, Rh: st.heat.ball.Rh, scale: st.heat.ball.haloScale, rgb, lum, half, ember, centre: [...d.slice((Math.round(s.y) * W + Math.round(s.x)) * 4, (Math.round(s.y) * W + Math.round(s.x)) * 4 + 3)], drawn: st.drawn.heat, cap: st.cap };
+    }));
+  }
+  // ... the edge of the ball's box (and of the bloom's, which is bigger) at the sun's places in summer and winter, heat 0.3 and 1
+  out.edges = [];
+  for (const level of [0.3, 1]) {
+    await fx({ heat: level, uv: 0 });
+    out.edges.push(...await inPage(() => {
+      const seen = [];
+      for (const [name, rise, set, noon, m] of [["summer sunrise", 354.36, 1241.24, 75.61, 372], ["summer morning", 354.36, 1241.24, 75.61, 540], ["summer noon", 354.36, 1241.24, 75.61, 798],
+                                                 ["summer sunset", 354.36, 1241.24, 75.61, 1225], ["winter sunrise", 455.21, 1027.59, 28.74, 470], ["winter noon", 455.21, 1027.59, 28.74, 741], ["winter afternoon", 455.21, 1027.59, 28.74, 940]]) {
+        __day(rise, set, noon, m); Sky.advance(150);
+        const st = Sky.state(), d = __grab(), W = __c.width, Hh = __c.height, f = st.heat.fields(), ring = (box, lit) => {
+          const [x0, y0, x1, y1] = box; let n = 0, sides = 0;
+          const side = (xs, ys) => { for (const x of xs) for (const y of ys) { n += lit(x, y) ? 1 : 0; } sides++; };
+          const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+          if (x0 > 0) side([x0], range(y0, y1));
+          if (x1 < W - 1) side([x1], range(y0, y1));
+          if (y0 > 0) side(range(x0, x1), [y0]);
+          if (y1 < Hh - 1) side(range(x0, x1), [y1]);
+          return { n, sides };
+        };
+        const ball = ring(st.heat.ball.box, (x, y) => f.S[y * W + x] > 0), all = ring(st.heat.ball.bloomBox || st.heat.ball.box, (x, y) => d[(y * W + x) * 4 + 3] > 0 && d[(y * W + x) * 4] + d[(y * W + x) * 4 + 1] + d[(y * W + x) * 4 + 2] > 0);
+        // (the ball's field, in the box's whole outer two rows too: nothing at all beyond it)
+        seen.push({ name, level: st.heat.level, ball, all, box: st.heat.ball.box, bloom: st.heat.ball.bloomBox, size: [W, Hh] });
+      }
+      return seen;
+    }));
+  }
+  // the furnace's breathing: at heat 0.3 and 1, 120 s of the weather's clock every half second (the sun at summer noon, the UV off): the halo's radius (where the
+  // ring mean of the ball's field falls through 0.15), the white ball's (where its profile falls through 1), the pulse, the glow's total light and its reach Rh
+  out.pulse = {};
+  for (const level of [0.3, 1]) {
+    await fx({ heat: level, uv: 0 });
+    out.pulse[level] = await inPage(() => {
+      __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(null, null); Sky.advance(150);
+      const rows = [];
+      for (let k = 0; k < 240; k++) {
+        Sky.advance(15);
+        const st = Sky.state(), s = st.heat.sun, f = st.heat.fields(), W = st.heat.size[0], Hh = st.heat.size[1], n = Math.ceil(s.band.Rmax) + 4, sum = new Float64Array(n), cnt = new Float64Array(n);
+        let light = 0;
+        for (let y = Math.max(0, Math.floor(s.y - n)); y <= Math.min(Hh - 1, Math.ceil(s.y + n)); y++) for (let x = Math.max(0, Math.floor(s.x - n)); x <= Math.min(W - 1, Math.ceil(s.x + n)); x++) {
+          const q = Math.floor(Math.hypot(x - s.x, y - s.y)); if (q >= n) continue;
+          sum[q] += f.S[y * W + x]; cnt[q]++; light += f.S[y * W + x] + f.R[y * W + x];
+        }
+        const m = Array.from(sum, (v, i) => v / Math.max(cnt[i], 1));
+        let halo = 0; for (let i = 1; i < n; i++) if (m[i] < 0.15 && m[i - 1] >= 0.15) { halo = i - 1 + (m[i - 1] - 0.15) / (m[i - 1] - m[i]); break; }
+        rows.push({ clock: st.clock, halo, white: st.heat.ball.white, pulse: st.heat.ball.pulse, light, Rh: st.heat.ball.Rh, R: s.r });
+      }
+      return rows;
+    });
+  }
+  // ... paused (the weather's time scale 0): the pulse and the glow's reach stay as they were over 300 frames; at four times the speed it moves four times as fast
+  await fx({ heat: 1, uv: 0 });
+  out.pulsePaused = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(null, null); Sky.advance(150);
+    const at = () => { const st = Sky.state(); return { clock: st.clock, pulse: st.heat.ball.pulse, Rh: st.heat.ball.Rh }; };
+    const before = at(); Sky.timeScale(0); Sky.advance(300); const held = at(); Sky.timeScale(1);
+    return { before, held };
+  });
+  // ... the box's edge at the pulse's peak and trough (every glow term gone before the box's edge, the window's own sides aside), and at the peak the white core's (the ball's field of 1 and over) clear of the first tile row
+  out.pulseEdges = await inPage(() => {
+    Sky.timeScale(8);
+    const seekTo = (want) => { for (let k = 0; k < 8000; k++) { Sky.advance(1); const p = Sky.state().heat.ball.pulse; if (want > 0 ? p >= 0.9 : p <= -0.9) return p; } return null; };
+    const seen = [];
+    for (const want of [1, -1]) {
+      const p0 = seekTo(want); Sky.timeScale(1);
+      for (const [name, rise, set, noon, m] of [["summer sunrise", 354.36, 1241.24, 75.61, 372], ["summer morning", 354.36, 1241.24, 75.61, 540], ["summer noon", 354.36, 1241.24, 75.61, 798],
+                                                 ["summer sunset", 354.36, 1241.24, 75.61, 1225], ["winter sunrise", 455.21, 1027.59, 28.74, 470], ["winter noon", 455.21, 1027.59, 28.74, 741]]) {
+        __day(rise, set, noon, m); Sky.setSunPosition(null, null); Sky.advance(4);
+        const st = Sky.state(), d = __grab(), W = __c.width, Hh = __c.height, f = st.heat.fields(), ball = st.heat.ball, [x0, y0, x1, y1] = ball.bloomBox || ball.box;
+        let n = 0, sides = 0;
+        const edge = (xs, ys) => { for (const x of xs) for (const y of ys) { const i = (y * W + x) * 4; if (f.S[y * W + x] > 0 || f.R[y * W + x] > 0 || (d[i + 3] > 0 && d[i] + d[i + 1] + d[i + 2] > 0)) n++; } sides++; };
+        const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+        // (a box side on the window's own side or top edge is cut by the window: skipped; the glow fades to nothing at the sides)
+        if (x0 > 0) edge([x0], range(y0, y1)); if (x1 < W - 1) edge([x1], range(y0, y1)); if (y0 > 0) edge(range(x0, x1), [y0]); if (y1 < Hh - 1) edge(range(x0, x1), [y1]);
+        // (the white core (the ball's field of 1 or more): its lowest row against the strip S above the first tile row)
+        let lowest = -1; for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (f.S[y * W + x] >= 1) lowest = Math.max(lowest, y);
+        // (the lowest lit glow pixel at all, against the cap 0.34 H)
+        let low = -1; for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (d[i + 3] > 0 && d[i] + d[i + 1] + d[i + 2] > 60) low = Math.max(low, y); }
+        let sideLit = 0; for (let y = 0; y < Hh; y++) sideLit += (f.S[y * W] > 0 || f.S[y * W + W - 1] > 0 || f.R[y * W] > 0 || f.R[y * W + W - 1] > 0) ? 1 : 0;
+        seen.push({ want, pulse: ball.pulse, name, n, sides, lowest, low, sideLit, top: st.heat.sun.band.S, cap: 0.34 * Hh, Rh: ball.Rh, R: st.heat.sun.r, size: [W, Hh], p0 });
+      }
+    }
+    Sky.timeScale(1);
+    return seen;
+  });
+  // ... and the beams are the heat's pulse's own: their strength, length and width the same at the pulse's peak and trough (UV 11, 100 frames apart at a pulse's swing)
+  await fx({ heat: 1, uv: 1 });
+  out.pulseBeams = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 600); Sky.setSunPosition(80, 40); Sky.advance(150);
+    const looks = [];
+    for (let k = 0; k < 40; k++) { Sky.advance(45); const st = Sky.state(); looks.push({ pulse: st.heat.ball.pulse, beams: st.beam.beams.map((b) => ({ length: b.length, extent: b.extent, fade: b.fade, width: b.width, bright: b.bright })) }); }
+    return looks;
+  });
+  // the beams at UV 11
+  await fx({ heat: 1, uv: 1 });
+  out.beams = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 600); Sky.setSunPosition(80, 40); Sky.advance(150);
+    const b = Sky.state().beam;
+    return { count: b.count, diameter: b.diameter, widths: b.beams.map((x) => x.width), lengths: b.beams.map((x) => x.length), edge: b.edge };
+  });
+  // the UV's amount from its index: the probe's amount and the violet drawn
+  out.amounts = [];
+  for (const index of [5.9, 6, 6.5, 7, 7.5, 8, 9, 10, 11, 12]) {
+    await fx({ heat: 1, uv: Math.max(0, Math.min(1, (index - 6) / 5)) });
+    out.amounts.push(await inPage((index) => {
+      Sky.advance(120);
+      // (the glow breathes: each at the same moment of its pulse, the next rise through 0, so only the UV's amount differs)
+      let prev = Sky.state().heat.ball.pulse;
+      for (let k = 0; k < 2000; k++) { Sky.advance(1); const p = Sky.state().heat.ball.pulse; if (prev < 0 && p >= 0) break; prev = p; }
+      const b = Sky.state().beam;
+      return { index, amp: b.amp, violet: __violet(__grab()), beams: b.beams.length };
+    }, index));
+  }
+  await fx({ heat: 1, uv: 1 });
+  // the sun's real place does not show in the beams: their places at rest, lengths and strengths the same at five places of the sun
+  out.alike = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 600);
+    return [[80, 40], [300, 30], [0, 70], [120, 10], [240, 60]].map(([az, el]) => {
+      Sky.setSunPosition(az, el); Sky.advance(60);
+      return Sky.state().beam.beams.map((x) => ({ angle: x.base, length: x.length, bright: x.bright }));
+    });
+  });
+  // the fade: each beam's steady strength along its axis, every art pixel from the sun (b.at: no dither), at UV 11 and UV 7 (the beams' fade length and
+  // run: `fade`, `extent`, `length` the reference reach the width follows), and in the picture, the violet (the channel above the page's own, the mean of a
+  // 13 x 13 patch) on the axis of the beam nearest straight down at 0.1, 1/3, 2/3 and 0.9 of the window's height from the sun
+  out.fade = [];
+  for (const uvi of [11, 7]) {
+    await fx({ heat: 1, uv: (uvi - 6) / 5 });
+    out.fade.push(await inPage((uvi) => {
+      __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(0, 75); Sky.advance(150);
+      const st = Sky.state(), b = st.beam, s = st.heat.sun, W = __c.width, H = __c.height, d = __grab();
+      const profiles = b.beams.map((x, i) => Array.from({ length: Math.ceil(x.extent) + 1 }, (_, k) => b.at(i, k)));
+      const wrap = (a) => Math.abs(((a + 540) % 360) - 180);
+      const down = b.beams.reduce((a, x, i) => wrap(x.angle) < wrap(b.beams[a].angle) ? i : a, 0), L = b.beams[down], ang = L.angle * Math.PI / 180;
+      const violet = [0.1, 1 / 3, 2 / 3, 0.9].map((f) => {
+        const x = Math.round(s.x + Math.sin(ang) * f * H), y = Math.round(s.y + Math.cos(ang) * f * H); let sum = 0, n = 0;
+        for (let yy = y - 6; yy <= y + 6; yy++) for (let xx = x - 6; xx <= x + 6; xx++) { if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; sum += Math.max(0, d[(yy * W + xx) * 4 + 2] - 29) * (d[(yy * W + xx) * 4 + 3] > 0); n++; }
+        return { f, x, y, v: sum / Math.max(n, 1), inside: x >= 0 && y >= 0 && x < W && y < H };
+      });
+      return { uvi, H, W, profiles, violet, down, beams: b.beams.map((x) => ({ length: x.length, extent: x.extent, fade: x.fade, bright: x.bright, angle: x.angle })), fadeAt: b.fadeAt, fadeEnd: b.fadeEnd };
+    }, uvi));
+  }
+  await fx({ heat: 1, uv: 1 });
+  // the shafts: the violet round the sun at half the longest beam's reach, by angle (one degree steps over the lower half, from 85 degrees
+  // left of straight down to 85 right), smoothed over 5 degrees, its peaks and the
+  // valleys between them
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.waitForTimeout(500);
+  out.shafts = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(0, 75); Sky.advance(150);
+    const st = Sky.state(), b = st.beam, s = st.heat.sun, W = __c.width, d = __grab();
+    const R = 0.5 * Math.max(...b.beams.map((x) => x.length)), prof = [];
+    for (let a = -85; a <= 85; a++) {
+      let sum = 0, n = 0;
+      for (let k = -2; k <= 2; k++) for (let dr = -2; dr <= 2; dr++) {
+        const an = (a + k) * Math.PI / 180, x = Math.round(s.x + Math.sin(an) * (R + dr)), y = Math.round(s.y + Math.cos(an) * (R + dr));
+        if (x < 0 || y < 0 || x >= W || y >= __c.height) continue;
+        const i = (y * W + x) * 4; sum += (d[i] + d[i + 1]) * (d[i + 3] > 0); n++;
+      }
+      prof.push(sum / Math.max(n, 1));
+    }
+    return { prof, R, lean: b.lean, longest: Math.max(...b.beams.map((x) => x.length)), y: s.y, r: s.r, h: __c.height };
+  });
+  // the look of the shafts at summer noon (to be held to the design mock's, deep violet shafts with dark valleys between): the violet round the
+  // sun (the picture less the page's own colour added) by angle (half-degree steps over the lower half, 80 degrees either side of straight
+  // down, smoothed over 3 degrees) at 0.35, 0.5 and 0.65 of the longest beam's reach: its 10th and 90th percentiles (the valleys and the
+  // peaks), and the colour of the shaft pixels between 0.4 and 0.75 of the reach (the brighter half, and the brightest 5 %): mean saturation
+  // and hue (HSV, degrees; the hue's circular mean)
+  out.look = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(0, 75); Sky.advance(150);
+    const st = Sky.state(), s = st.heat.sun, W = __c.width, H = __c.height, d = __grab(), L = Math.max(...st.beam.beams.map((x) => x.length));
+    const BASE = [20, 25, 29], rgbAt = (x, y) => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return null;
+      const i = (y * W + x) * 4;
+      return d[i + 3] > 0 ? [0, 1, 2].map((k) => Math.max(0, d[i + k] - BASE[k])) : [0, 0, 0];
     };
-    const tops = (xs) => mean((x, y) => y < 4 && xs.some((t) => Math.abs(x - t) <= 2));
-    const shown = h.shafts.filter((s) => s.top !== null);
-    looks.push({ level: detail.heat, size: h.size, uv: h.uv, shafts: h.shafts, drawn: Sky.state().drawn.heat,
-                 top: mean((x, y) => y < H / 3), atHeat: tops(shown.map((s) => s.top)),
-                 atUv: tops(h.uvTops) });
-  }
-  const moving = [];
-  for (let i = 0; i < 24; i++) {
-    Sky.advance(30);
-    moving.push(Sky.state().heat.shafts.map((s) => s.at));
-  }
-  return { looks, moving, cost: Sky.state().cost };
-}, levels);
-// uv's beams over 40 s of the page's time (on a page whose clock runs on fast: `pace`, below; each frame drawn 0.1 s on, Sky's
-// longest step): where each beam's halo was drawn (with uv alone, the glow, then each beam's halo and core), its least and greatest x
-// (art px), how many times it turned back (from going one way to the other), and how faint and bright it was
-const uvSeen = (page) => page.evaluate(() => new Promise((resolve) => {
-  const g = document.querySelector("#sky canvas").getContext("2d"), drawImage = g.drawImage, clearRect = g.clearRect, drawn = [];
-  g.clearRect = function (...args) { drawn.push([]); return clearRect.apply(this, args); };   // (a frame begins)
-  g.drawImage = function (...args) { if (drawn.length) drawn[drawn.length - 1].push([args[1], this.globalAlpha]); return drawImage.apply(this, args); };
-  const step = () => {
-    if (drawn.length < 400) return __next(step);
-    const frames = drawn.filter((f) => f.length === drawn[0].length), beams = (frames[0].length - 1) / 2;
-    resolve({ frames: frames.length, beams: Array.from({ length: beams }, (_, b) => {
-      const at = frames.map((f) => f[1 + 2 * b]);
-      let turns = 0, way = 0;
-      for (let i = 1; i < at.length; i++) {
-        const now = Math.sign(at[i][0] - at[i - 1][0]);
-        if (now && way && now !== way) turns++;
-        if (now) way = now;
+    const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const ratios = {};
+    for (const f of [0.35, 0.5, 0.65]) {
+      const raw = [];
+      for (let a = -80; a <= 80; a += 0.5) {
+        const c = rgbAt(Math.round(s.x + Math.sin(a * Math.PI / 180) * f * L), Math.round(s.y + Math.cos(a * Math.PI / 180) * f * L));
+        raw.push(c ? lum(c) : 0);
       }
-      return { least: Math.min(...at.map((d) => d[0])), most: Math.max(...at.map((d) => d[0])), turns,
-               faint: Math.min(...at.map((d) => d[1])), bright: Math.max(...at.map((d) => d[1])) };
-    }) });
+      const sm = raw.map((_, i) => { let t = 0, n = 0; for (let k = -3; k <= 3; k++) if (raw[i + k] !== undefined) { t += raw[i + k]; n++; } return t / n; }).sort((a, b) => a - b);
+      const p10 = sm[Math.floor(0.1 * sm.length)], p90 = sm[Math.floor(0.9 * sm.length)];
+      ratios[f] = { p10, p90, ratio: p10 / Math.max(p90, 1e-9) };
+    }
+    const px = [];
+    for (let y = Math.ceil(s.y) + 2; y < H; y++) for (let x = 0; x < W; x++) {
+      const r = Math.hypot(x - s.x, y - s.y);
+      if (r < 0.4 * L || r > 0.75 * L) continue;
+      const c = rgbAt(x, y);
+      if (c && (c[0] || c[1] || c[2])) px.push(c);
+    }
+    px.sort((a, b) => lum(b) - lum(a));
+    const colour = (list) => {
+      let sat = 0, cs = 0, sn = 0;
+      for (const [r, g, b] of list) {
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b), dd = mx - mn;
+        sat += mx > 0 ? dd / mx : 0;
+        let h = dd === 0 ? 0 : mx === r ? ((g - b) / dd) % 6 : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4;
+        h *= 60 * Math.PI / 180; cs += Math.cos(h); sn += Math.sin(h);
+      }
+      return { n: list.length, sat: sat / list.length, hue: ((Math.atan2(sn, cs) * 180 / Math.PI) + 360) % 360 };
+    };
+    return { L, ratios, shaft: colour(px.slice(0, Math.floor(px.length / 2))), top: colour(px.slice(0, Math.max(1, Math.floor(px.length * 0.05)))) };
+  });
+  // the violet's cap: with the UV alone at its fullest and the sun at noon, no pixel beyond the glow's reach (Rh + 4 from the sun) is
+  // above the cap's colour (the brightest blue and red drawn there, less the page's own colour added), and the beams' strengths
+  await fx({ heat: 0, uv: 1 });
+  out.capped = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(0, 75); Sky.advance(150);
+    const st = Sky.state(), b = st.beam, s = st.heat.sun, W = __c.width, H = __c.height, d = __grab(), reach = (st.heat.ball ? st.heat.ball.Rh : 0) + 4;
+    let r = 0, g = 0, bl = 0, n = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      if (d[i + 3] === 0 || Math.hypot(x - s.x, y - s.y) <= reach) continue;
+      n++; r = Math.max(r, d[i]); g = Math.max(g, d[i + 1]); bl = Math.max(bl, d[i + 2]);
+    }
+    return { r, g, b: bl, n, reach, bright: b.beams.map((x) => x.bright) };
+  });
+  await fx({ heat: 1, uv: 1 });
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.waitForTimeout(700);
+  // the window's outer ring (one pixel, its left, right and top: the beams run on to the bottom): no violet there (the beams fade out over 14 px short of those edges)
+  out.edge = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 450); Sky.setSunPosition(90, 5); Sky.advance(150);
+    const d = __grab(), W = __c.width, H = __c.height; let n = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (x === 0 || y === 0 || x === W - 1) { const i = (y * W + x) * 4; if (d[i + 3] > 0 && d[i + 2] > d[i] + 30) n++; }
+    return { violet: n, whole: __violet(d) };
+  });
+  // no band along the top at summer noon: the sun on the top edge, the beams' violet in row 0 as in row 1 (the top's fade must not be one row)
+  out.top = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(0, 75.61); Sky.advance(150);
+    const d = __grab(), W = __c.width, row = (y) => { let n = 0; for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (d[i + 3] > 0 && d[i + 2] > d[i] + 30) n++; } return n; };
+    return { rows: [0, 1, 2, 6].map(row) };
+  });
+  // with a flood (a high water level and a low one, at noon, UV 11): no beam pixel (violet: bluer than red and green) at or below the water's surface in
+  // any column (the surface as the flood has it, rounded), and beams just above it
+  out.flood = [];
+  for (const level of [1, 0.3]) {
+    await fx({ heat: 1, uv: 1, flood: level });
+    out.flood.push(await inPage(async (level) => {
+      __day(354.36, 1241.24, 75.61, 798); Sky.setSunPosition(0, 75); Sky.timeScale(4); Sky.advance(500); Sky.timeScale(1); Sky.advance(100);
+      const f = Sky.state().flood, d = __grab(), W = __c.width, H = __c.height;
+      let below = 0, above = 0, over = 0, columns = 0;
+      for (let x = 0; x < W; x++) {
+        const sy = Math.max(0, Math.min(H, Math.round(f.surface[x])));
+        for (let y = 0; y < H; y++) {
+          const i = (y * W + x) * 4;
+          if (!(d[i + 3] > 0 && d[i + 2] - 29 >= 1 && d[i] - 20 >= d[i + 1] - 25 && d[i + 2] - 29 >= 2 * (d[i] - 20))) continue;
+          if (y >= sy) below++; else if (y >= sy - 12) above++; else over++;
+        }
+        columns++;
+      }
+      return { level, depth: f.depth, full: f.full, height: f.height, below, above, over, columns, size: [W, H] };
+    }, level));
+  }
+  await fx({ heat: 1, uv: 1 });
+  await inPage(() => { Sky.timeScale(4); Sky.advance(600); Sky.timeScale(1); });   // (the water drained away)
+  // the dither's grid power at three moments of the day
+  out.grid = [];
+  for (const m of [372, 798, 1225]) {
+    await inPage((m) => { __day(354.36, 1241.24, 75.61, m); Sky.setSunPosition(m < 700 ? 90 : m > 1000 ? 270 : 0, 40); Sky.advance(120); }, m);
+    out.grid.push((await gridPeak(page)).ratio);
+  }
+  // the brightness over 24 s: its dominant frequency, heat alone and with the UV
+  out.flash = [];
+  for (const detail of [{ heat: 1, uv: 0 }, { heat: 1, uv: 1 }]) {
+    await fx(detail);
+    out.flash.push(await inPage(() => {
+      __day(354.36, 1241.24, 75.61, 700); Sky.setSunPosition(60, 50); Sky.advance(90);
+      const n = 720, series = [];
+      for (let k = 0; k < n; k += 2) {
+        Sky.advance(2);
+        const d = __grab(); let s = 0; for (let i = 0; i < d.length; i += 4) s += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) * d[i + 3] / 255;
+        series.push(s);
+      }
+      const m = series.length, mean = series.reduce((a, b) => a + b, 0) / m, x = series.map((v) => v - mean);
+      let best = 0, at = 0;
+      for (let k = 1; k <= m / 2; k++) {
+        let re = 0, im = 0; for (let i = 0; i < m; i++) { re += x[i] * Math.cos(2 * Math.PI * k * i / m); im -= x[i] * Math.sin(2 * Math.PI * k * i / m); }
+        const p = re * re + im * im; if (p > best) { best = p; at = k; }
+      }
+      const st = Sky.state();
+      let mx = 0; const dd = __grab(); for (let i = 3; i < dd.length; i += 4) mx = Math.max(mx, dd[i]);
+      return { dominant: at * 15 / m, swing: (Math.max(...series) - Math.min(...series)) / mean, maxAlpha: mx / 255, drawn: st.drawn.heat, cap: st.cap };
+    }));
+  }
+  // the picture made again every 0.1 s of the weather's time, and baked again only for a new size or a sun moved a quarter pixel
+  await fx({ heat: 1, uv: 1 });
+  out.bakes = await inPage(() => {
+    __day(354.36, 1241.24, 75.61, 700); Sky.advance(30);
+    const h = () => Sky.state().heat, a = h(); Sky.advance(90); const b = h();
+    __day(354.36, 1241.24, 75.61, 701); Sky.advance(6); const c = h();   // (a minute on: a few pixels along the arc)
+    __day(354.36, 1241.24, 75.61, 701.001); Sky.advance(6); const d = h();   // (a thousandth of a minute: under the step)
+    return { start: a.bakes, after: b.bakes, moved: c.bakes, tiny: d.bakes, renders: b.renders - a.renders, every: a.every, size: h().size };
+  });
+  out.bakes.beforeResize = await inPage(() => { Sky.advance(3); return Sky.state().heat.bakes; });
+  await page.setViewportSize({ width: 560, height: 420 });
+  await page.waitForTimeout(700);
+  out.bakes.resized = await inPage(() => { Sky.advance(3); return { baked: Sky.state().heat.bakes, size: Sky.state().heat.size }; });
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.waitForTimeout(700);
+  // a very wide window (1600 x 400, W / H about 4): the summer day's arc, its disc whole all day
+  await page.setViewportSize({ width: 1600, height: 400 });
+  await page.waitForTimeout(700);
+  out.wide = await inPage((DAY) => {
+    const [rise, set, noon] = DAY, rows = [];
+    for (let m = Math.floor(rise) - 30; m <= set + 30; m += 5) {
+      __day(rise, set, noon, m); Sky.advance(1);
+      const st = Sky.state(), s = st.heat.sun;
+      rows.push({ m, day: s.day, x: s.x, y: s.y, r: s.r, t: s.t, size: st.heat.size, band: s.band });
+    }
+    return rows;
+  }, DAYS.summer);
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.waitForTimeout(700);
+  // the reach: the lowest lit pixel of everything the sun draws (the glow, the ember, the beams) against 0.34 of the window's height for the heat alone (the
+  // glow stays in the strip: with the UV the beams run on to the window's bottom, fading) and, with the UV, the lit pixels in the window's last
+  // tenth, at several window sizes (a laptop, a phone, a wide desktop, a very wide window), places of the sun (summer sunrise, morning, noon, winter
+  // noon, sunset) and effects (the heat alone, with UV 11, the heat at 0.3 with UV 11, UV 11 alone)
+  out.reach = [];
+  for (const [w, h] of [[640, 480], [1024, 768], [390, 844], [1600, 900], [1600, 400]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.waitForTimeout(500);
+    for (const [heat, uv] of [[1, 1], [1, 0], [0.3, 1], [0, 1]]) {
+      await fx({ heat, uv });
+      out.reach.push(...await inPage(([heat, uv]) => {
+        const rows = [];
+        for (const [name, rise, set, noon, m, az, el] of [["summer sunrise", 354.36, 1241.24, 75.61, 372, 100, 5], ["summer morning", 354.36, 1241.24, 75.61, 540, 80, 40], ["summer noon", 354.36, 1241.24, 75.61, 798, 0, 75],
+                                                          ["winter noon", 455.21, 1027.59, 28.74, 741, 0, 28], ["summer sunset", 354.36, 1241.24, 75.61, 1225, 260, 3]]) {
+          __day(rise, set, noon, m); Sky.setSunPosition(az, el); Sky.advance(100);
+          let low = -1, lit = 0, last = 0, leftEnd = 0, rightEnd = 0;
+          for (let k = 0; k < (uv > 0 ? 2 : 3); k++) {   // (two moments of the 20 s round with the beams, three without)
+            const d = __grab(), W = __c.width, Hh = __c.height;
+            for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+              const i = (y * W + x) * 4;
+              if (d[i + 3] > 0 && d[i] + d[i + 1] + d[i + 2] > 0) {
+                lit++; if (y > low) low = y;
+                if (y >= 0.9 * Hh) last++;
+                if (d[i + 3] > 0 && d[i + 2] - 29 >= 1 && d[i] - 20 >= d[i + 1] - 25 && d[i + 2] - 29 >= 2 * (d[i] - 20)) { if (x >= 0.05 * W && x < 0.15 * W) leftEnd++; if (x >= 0.85 * W && x < 0.95 * W) rightEnd++; }
+              }
+            }
+            Sky.advance(100);
+          }
+          const st = Sky.state();
+          rows.push({ name, heat, uv, low, lit, last, leftEnd, rightEnd, size: st.heat.size, band: st.heat.sun.band, beams: st.beam.beams.length });
+        }
+        return rows;
+      }, [heat, uv]));
+    }
+  }
+  // the UV alone (the heat off: no ball's glow to start the beams outside of) has no dark ring round the sun: the mean luminance by half
+  // a sun radius of distance, at summer noon and mid-morning, UV 5.5 and 11 (`uvOnly`); and the heat's pictures, alone and with the UV, as a hash of their
+  // pixels at the sun's places (`pictures`: the same whatever the UV's root does)
+  out.uvOnly = [];
+  for (const uv of [0.1, 1]) {
+    await fx({ heat: 0, uv });
+    out.uvOnly.push(...await inPage((uv) => {
+      const rows = [];
+      for (const [name, m] of [["noon", 798], ["mid-morning", 540]]) {
+        __day(354.36, 1241.24, 75.61, m); Sky.setSunPosition(null, null); Sky.advance(150);
+        const s = Sky.state().heat.sun, d = __grab(), W = __c.width, Hh = __c.height, n = 8, sum = new Float64Array(n), cnt = new Float64Array(n);
+        for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+          const q = Math.floor(Math.hypot(x + 0.5 - s.x, y + 0.5 - s.y) / (0.5 * s.r)); if (q >= n) continue;
+          const i = (y * W + x) * 4, a = d[i + 3] / 255;
+          sum[q] += 0.2126 * (d[i] * a + 20 * (1 - a)) + 0.7152 * (d[i + 1] * a + 25 * (1 - a)) + 0.0722 * (d[i + 2] * a + 29 * (1 - a)); cnt[q]++;
+        }
+        rows.push({ name, uv, r: s.r, lum: Array.from(sum, (v, i) => v / Math.max(cnt[i], 1)) });
+      }
+      return rows;
+    }, uv));
+  }
+  out.pictures = {};
+  for (const [name, detail] of [["heat", { heat: 1, uv: 0 }], ["heatUv", { heat: 1, uv: 1 }], ["warmUv", { heat: 0.3, uv: 0.5 }]]) {
+    await fx(detail);
+    out.pictures[name] = await inPage(() => {
+      const hashes = [];
+      for (const m of [540, 798, 1000]) {
+        __day(354.36, 1241.24, 75.61, m); Sky.setSunPosition(null, null); Sky.advance(150);
+        const d = __grab(); let h = 2166136261;
+        for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 16777619) >>> 0;
+        hashes.push(h);
+      }
+      return hashes;
+    });
+  }
+  // the tail's smoothness: where the beams' toned strength is between 0.5 % and 7 % (the field and its tone, st.heat.fields().B and st.heat.tone), at UV 11 at
+  // summer noon and in mid-morning, 1024 x 768: the share of the tail's pixels whose blue (the picture's, over the page's own 29 where nothing is lit)
+  // differs from the mean of their 8 neighbours by more than 2 bytes, the share lit, and the tail's mean blue by distance from the sun (bins of 0.05 H)
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.waitForTimeout(700);
+  out.smooth = [];
+  for (const m of [798, 540]) {
+    out.smooth.push(await inPage((m) => {
+      __day(354.36, 1241.24, 75.61, m); Sky.setSunPosition(null, null); Sky.advance(150);
+      const st = Sky.state(), s = st.heat.sun, W = __c.width, H = __c.height, d = __grab(), B = st.heat.fields().B;
+      const blue = new Float32Array(W * H), tail = new Uint8Array(W * H);
+      for (let i = 0; i < W * H; i++) { blue[i] = d[i * 4 + 3] > 0 ? d[i * 4 + 2] : 29; const t = st.heat.tone(B[i]); tail[i] = t > 0.005 && t <= 0.07 ? 1 : 0; }
+      let n = 0, rough = 0, lit = 0; const nb = 20, sum = new Float64Array(nb), cnt = new Float64Array(nb);
+      for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x; if (!tail[i]) continue;
+        let a = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) a += blue[i + dy * W + dx];
+        n++; if (Math.abs(blue[i] - a / 8) > 2) rough++; if (d[i * 4 + 3] > 0) lit++;
+        const k = Math.floor(Math.hypot(x - s.x, y - s.y) / (0.05 * H)); if (k < nb) { sum[k] += blue[i]; cnt[k]++; }
+      }
+      return { m, W, H, n, rough: rough / n, lit: lit / n, bins: Array.from(sum, (v, k) => cnt[k] > 200 ? v / cnt[k] : null) };
+    }, m));
+  }
+  await fx({ heat: 1, uv: 1 });
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.waitForTimeout(700);
+  await inPage(() => { Sky.setSunPosition(null, null); Sky.setSun({ rise: 360, set: 1080, now: 720 }); Sky.setTime(720); Sky.advance(3); });   // (the page's own day again)
+  return out;
+};
+// The cost of the sun on the real window's size (1024 x 768): the weather's frame cost (Sky.state().cost, the page script's own time,
+// eased) after 300 frames of heat and UV together, and the picture's own cost (ms) when it is made
+const sunCost = async (browser, url) => {
+  const p = await weatherPage(browser, url, { query: "?fx=heat,uv", driven: true });
+  const seen = await p.page.evaluate(() => {
+    Sky.setSun({ rise: 354.36, set: 1241.24, now: 600, noon_el: 75.61 }); Sky.setTime(600); Sky.setSunPosition(80, 40); Sky.advance(150);
+    const mean = [], t0 = performance.now();
+    for (let k = 0; k < 300; k++) { const s = performance.now(); Sky.advance(1); mean.push(performance.now() - s); }
+    mean.sort((a, b) => a - b);
+    const st = Sky.state();
+    return { cost: st.cost, mean: (performance.now() - t0) / 300, p50: mean[150], max: mean[299], render: st.heat.ms, size: st.heat.size };
+  });
+  seen.errors = p.errors;
+  await p.context.close();
+  return seen;
+};
+// The beams' lean through the day (Sky.setTime, no frames needed): `curve`, every minute of the day on the page's fallback day
+// (06:00-18:00), then a given day's (07:00-19:00, Sky.setSun): the lean at sunrise, at its midday, and 60 s of the weather's time after
+// (the beams on: heat) the page's own clock going on
+const sunSeen = (page) => page.evaluate(() => {
+  const curve = [];
+  for (let m = 0; m <= 1440; m++) { Sky.setTime(m); curve.push(Sky.state().beam.lean); }
+  Sky.setTime(null);
+  Sky.setSun({ rise: 420, set: 1140, now: 420 });
+  const sunrise = Sky.state().beam;
+  Sky.setSun({ rise: 420, set: 1140, now: 780 });
+  const midday = Sky.state().beam;
+  Sky.advance(1800);
+  const later = Sky.state().beam;
+  Sky.setSun({ rise: 900, set: 800, now: 850 });   // (not a day: ignored)
+  const ignored = Sky.state().beam;
+  Sky.setTime(720);
+  return { curve, sunrise, midday, later, ignored };
+});
+// The beams' lean by the sun's real place (Sky.setSunPosition, tests/sun_days.json: Melbourne's sun every 10 minutes on the summer and
+// winter solstices, from lib/solar.py): `points` (az, el) -> lean; each day's lean through it pinned; then each day run on by the page's
+// own clock from the data's samples (Sky.setSun with az and el: a sample a minute after the first, then every 10 minutes, the page
+// advancing 60 s between): the lean each minute; then with no place (setSun without az, el) the curve again
+const placeSeen = (page, days) => page.evaluate((days) => {
+  const lean = (az, el) => { Sky.setSunPosition(az, el); const b = Sky.state().beam; return { lean: b.lean, az: b.az, el: b.el, up: b.up, real: b.real }; };
+  const points = {};
+  for (const [name, az, el] of [["noon", 0, 70], ["east", 90, 40], ["west", 270, 40], ["lowEast", 90, 2], ["lowWest", 270, 2], ["south", 180, 40], ["off20high", 20, 70], ["off20low", 20, 30], ["overhead", 90, 89], ["down", 90, -5]]) points[name] = lean(az, el);
+  const through = {};
+  for (const [name, [, rows]] of Object.entries(days)) through[name] = rows.map(([m, az, el]) => ({ m, az, el, ...lean(az, el) }));
+  Sky.setSunPosition(null, null);
+  Sky.setTime(null);
+  const run = {};
+  Sky.timeScale(60);   // (a frame: a second of the weather's time at 2 s: 30 frames, a minute)
+  for (const [name, [, rows]] of Object.entries(days)) {
+    const leans = [], jumps = [];
+    const sample = ([m, az, el]) => Sky.setSun({ rise: 300, set: 1200, now: m, az, el });
+    const [m0, az0, el0] = rows[0], [m1, az1, el1] = rows[1];
+    sample(rows[0]);
+    Sky.advance(30);
+    sample([m0 + 1, az0 + (az1 - az0) / 10, el0 + (el1 - el0) / 10]);   // (a minute on: the page has its rate)
+    let at = m0 + 1;
+    for (let i = 1; i < rows.length; i++) {
+      while (at < rows[i][0]) { Sky.advance(30); at++; leans.push(Sky.state().beam.lean); }   // (the page's own run, a minute at a time)
+      const before = Sky.state().beam.lean;
+      sample(rows[i]);
+      jumps.push(Math.abs(Sky.state().beam.lean - before));   // (what the new sample moved it)
+    }
+    run[name] = { leans, jumps, ends: Sky.state().beam };
+  }
+  Sky.timeScale(1);
+  Sky.setSun({ rise: 360, set: 1080, now: 720 });   // (no az, el: the curve's place again)
+  const curve = Sky.state().beam;
+  Sky.setTime(720);
+  return { points, through, run, curve };
+}, days);
+// uv's beams alone over 240 s of the page's time (three sweeps of the fan's 80 s) (on a page whose clock runs on fast: `pace`, below; each frame 0.1 s on, Sky's longest
+// step), the sun at a fixed place: every frame the beams' angle (degrees from straight down), base place, fan sweep, length, strength and
+// width. `still`: the largest change in any beam's length, strength or width; `fan`: the fan's sweep (its largest and smallest, and
+// the fastest it moved, in cycles a second, how often it reversed, and its period: the mean time between upward crossings of its rest place); `sway`: the largest beam's own sway about base + fan and the
+// fastest any moved (cycles a second); `spacing`: the widest change of any neighbour pair's gap from the static one (degrees);
+// `gap`: the widest angular gap in the beams' coverage at half the longest beam's reach, at its worst over the run, and the static fan's;
+// `paused`: the angles' largest change over 50 frames with the weather's time stopped (timeScale 0); `later`: the canvas outside the
+// ball's box at the clock's t and t + 10 s: the pixels that differ and the ball's centre and the beams' strengths' differences
+const uvSeen = (page) => page.evaluate(() => {
+  Sky.setSun({ rise: 354.36, set: 1241.24, now: 600, noon_el: 75.61 }); Sky.setTime(600); Sky.setSunPosition(80, 40);
+  Sky.advance(60);
+  const c = document.querySelector("#sky canvas"), g = c.getContext("2d"), grab = () => g.getImageData(0, 0, c.width, c.height).data;
+  const look = () => Sky.state().beam.beams;
+  const lite = () => ({ t: Sky.clock().clock, beams: look().map((b) => ({ ...b })) });
+  const at = () => ({ ...lite(), ball: Sky.state().heat.sun, px: grab(), box: Sky.state().heat.ball.box });
+  const first = lite(), W = c.width, n = first.beams.length;
+  const wrap = (d) => ((d + 540) % 360) - 180;
+  // (the coverage at half the longest reach: each beam's angular span there, its width at that distance (1 + 0.9 of the way) over the distance; the widest hole between the spans)
+  const reach = Math.max(...first.beams.map((b) => b.length)) / 2;
+  const hole = (angles, beams) => {
+    const iv = angles.map((a, i) => { const hw = Math.atan(beams[i].width / 2 * (1 + 0.9 * Math.min(1, reach / beams[i].length)) / reach) * 180 / Math.PI; return [a - hw, a + hw]; })
+      .sort((p, q) => p[0] - q[0]);
+    let worst = 0, end = iv[0][1];
+    for (let i = 1; i < iv.length; i++) { worst = Math.max(worst, iv[i][0] - end); end = Math.max(end, iv[i][1]); }
+    return Math.max(worst, iv[0][0] + 360 - end);
   };
-  __next(step);
-}));
+  const stat = first.beams.map((b) => b.base).sort((p, q) => p - q), order = first.beams.map((b, i) => i).sort((p, q) => first.beams[p].base - first.beams[q].base);
+  const staticHole = hole(stat, order.map((i) => first.beams[i]));
+  const ups = [];
+  let prev = first, still = 0, frames = 0, hi = -1e9, lo = 1e9, fanFast = 0, swayFast = 0, swayMax = 0, spacing = 0, worstHole = 0, flips = 0, lastDir = 0;
+  const startGap = order.map((k, j) => wrap(first.beams[order[(j + 1) % n]].base - first.beams[k].base));
+  for (let k = 0; k < 2400; k++) {
+    Sky.advance(1);
+    const now = lite(), dt = now.t - prev.t, f = now.beams[0].fan;
+    hi = Math.max(hi, f); lo = Math.min(lo, f);
+    if (prev.beams[0].fan < 0 && f >= 0) ups.push(now.t);   // (a crossing upward through the fan's rest place)
+    if (dt > 0) {
+      fanFast = Math.max(fanFast, Math.abs(f - prev.beams[0].fan) / dt / 360);
+      const d = Math.sign(f - prev.beams[0].fan); if (d && lastDir && d !== lastDir) flips++; if (d) lastDir = d;
+    }
+    now.beams.forEach((b, i) => {
+      const o = first.beams[i], sw = b.angle - b.base - b.fan;
+      still = Math.max(still, Math.abs(b.length - o.length), Math.abs(b.extent - o.extent), Math.abs(b.fade - o.fade), Math.abs(b.bright - o.bright), Math.abs(b.width - o.width));
+      swayMax = Math.max(swayMax, Math.abs(sw));
+      if (dt > 0) swayFast = Math.max(swayFast, Math.abs(sw - (prev.beams[i].angle - prev.beams[i].base - prev.beams[i].fan)) / dt / 360);
+    });
+    order.forEach((k2, j) => { const nx = order[(j + 1) % n]; spacing = Math.max(spacing, Math.abs(wrap(now.beams[nx].angle - now.beams[k2].angle) - startGap[j])); });
+    if (k % 4 === 0) { const idx = now.beams.map((b, i) => i).sort((p, q) => wrap(now.beams[p].angle) - wrap(now.beams[q].angle)); worstHole = Math.max(worstHole, hole(idx.map((i) => wrap(now.beams[i].angle)), idx.map((i) => now.beams[i]))); }
+    prev = now; frames++;
+  }
+  const span = prev.t - first.t;
+  const before = look().map((b) => b.angle);
+  Sky.timeScale(0); Sky.advance(50); Sky.timeScale(1);
+  const paused = Math.max(...look().map((b, i) => Math.abs(b.angle - before[i])));
+  const one = at(); Sky.advance(100); const two = at();
+  const [bx0, by0, bx1, by1] = one.box; let differ = 0, lit = 0;
+  for (let i = 0; i < one.px.length; i += 4) {
+    const x = (i >> 2) % W, y = ((i >> 2) - x) / W;
+    if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;
+    if (one.px[i + 3] > 0 || two.px[i + 3] > 0) lit++;
+    if (Math.abs(one.px[i] - two.px[i]) + Math.abs(one.px[i + 1] - two.px[i + 1]) + Math.abs(one.px[i + 2] - two.px[i + 2]) > 6) differ++;
+  }
+  const later = { span: two.t - one.t, differ, lit, ball: Math.hypot(one.ball.x - two.ball.x, one.ball.y - two.ball.y), bright: Math.max(...one.beams.map((b, i) => Math.abs(b.bright - two.beams[i].bright))) };
+  return { frames: Sky.clock().frames, still, span, fan: { hi, lo, fast: fanFast, flips, period: ups.length > 1 ? (ups[ups.length - 1] - ups[0]) / (ups.length - 1) : null }, sway: { max: swayMax, fast: swayFast }, spacing, gap: { worst: worstHole, still: staticHole }, paused, later };
+});
 // humidity's beads condensing on the glass and running down it, every frame over `frames` of Sky's (each 0.1 s of the page's time,
 // its clock run on fast: `pace`; times Sky.timeScale's, if set): how many ran (moved 10 px or more); any that went up (between two
 // frames, by more than nothing); the furthest one went down from where it showed; the furthest one wandered either side of where it
@@ -2326,9 +3031,10 @@ const WEATHER = {
     out.nothing = { ...await weatherSeen(page), frames: await framesIn(page, 800), ink: await canvasInk(page) };
     // each mark: just short of it, then at it
     const marks = { rain: [{ rain_rate: 0 }, { rain_rate: 0.1 }], haze: [{ "AQI": 50 }, { "AQI": 51 }],
-                    uv: [{ "UV index": 10.9 }, { "UV index": 11 }], humidity: [{ Humidity: 89.9 }, { Humidity: 90 }],
-                    wind: [{ Wind: 15 }, { Wind: 15.1 }], heat: [{ Temperature: 34.9 }, { Temperature: 35 }],
-                    ice: [{ Temperature: 0.1 }, { Temperature: -0.1 }], iceAtZero: [{ Temperature: 0 }, { Temperature: -0.1 }] };
+                    uv: [{ "UV index": 6.2 }, { "UV index": 6.3 }], humidity: [{ Humidity: 89.9 }, { Humidity: 90 }],
+                    wind: [{ Wind: 15 }, { Wind: 15.1 }], heat: [{ Temperature: 29.9 }, { Temperature: 30 }],
+                    ice: [{ Temperature: 0.1 }, { Temperature: -0.1 }], iceAtZero: [{ Temperature: 0 }, { Temperature: -0.1 }],
+                    flood: [{ flood: 0.049 }, { flood: 0.05 }] };
     out.marks = {};
     for (const [name, [below, at]] of Object.entries(marks)) {
       await reads(below);
@@ -2343,15 +3049,17 @@ const WEATHER = {
     out.humidityStrength = [];
     for (const rh of [91, 95, 100]) { await reads({ Humidity: rh }); out.humidityStrength.push((await weatherSeen(page)).levels.humidity); }
     out.heatStrength = [];
-    for (const t of [35, 39, 43, 48]) { await reads({ Temperature: t }); out.heatStrength.push((await weatherSeen(page)).levels.heat); }
+    for (const t of [30, 35, 36.5, 43, 48]) { await reads({ Temperature: t }); out.heatStrength.push((await weatherSeen(page)).levels.heat); }
+    out.uvStrength = [];
+    for (const index of [7, 8.5, 11, 12]) { await reads({ "UV index": index }); out.uvStrength.push((await weatherSeen(page)).levels.uv); }
     out.iceDepth = [];
     for (const t of [-0.5, -5]) { await reads({ Temperature: t }); out.iceDepth.push((await weatherSeen(page)).levels.ice); }
     // in °F, mph, inHg and in (the switches): the marks the same, of the readings in °C, km/h and mm/h (the rain above 0, heavy from
     // 8 mm/h, the flood above 30 mm/h); the thermometer's scale widened as in °C
     for (const unit of ["°F", "mph", "inHg", "in"]) await page.click(`#units button[data-unit='${unit}']`);
     out.unitsRain = [];
-    for (const rate of [0.5, 8, 30, 30.1]) {
-      await reads({ rain_rate: rate });
+    for (const rate of [0.5, 8, 30, 31]) {
+      await reads({ rain_rate: rate });   // (the rate alone no longer floods: the bucket's depth does)
       const { levels } = await weatherSeen(page);
       out.unitsRain.push([levels.rain, levels.flood]);
     }
@@ -2559,11 +3267,18 @@ const WEATHER = {
     Object.keys(MOTIONS).forEach((k, i) => { out[k] = seen[i]; });
     out.errors = seen.flatMap((m) => m.errors);
   },
-  // The haze alone (each band, the clouds' look and drift; Hazardous haze: the wind's way)
+  // The haze alone (each band, the veil's look and drift; Hazardous haze: the wind's way)
   async haze(browser, url, out) {
     const { context, page, errors } = await weatherPage(browser, url, { query: "?fx=haze5", driven: true });
     await drive(page, 56);   // (faded in: 1.5 s)
     out.haze = await hazeSeen(page);
+    // the window resized: baked again at its size (once, after the debounce), the pan unchanged
+    const baked = await page.evaluate(() => Sky.state().haze.renders);
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: size.width + 120, height: size.height });
+    await page.waitForTimeout(400);   // (the page's own debounce: 150 ms)
+    await driveUntil(page, (was) => { const h = Sky.state().haze; return h.level === 3 && !h.pending && !h.settling && h.renders > was; }, baked);
+    out.resized = await page.evaluate((baked) => ({ baked: Sky.state().haze.renders - baked, width: Sky.state().haze.width, art: Sky.state().size[0] }), baked);
     out.errors = errors;
     await context.close();
   },
@@ -2604,6 +3319,77 @@ const WEATHER = {
     out.particles = await page.evaluate(() => ({ ...Sky.state().particles, budget: Sky.state().budget }));
     out.errors = errors;
     await context.close();
+  },
+  // The sun is never dimmed by the other effects: with the heat and the UV on, the wind with a strong gust, the rain and a flung cow
+  // switched on and off: the sun's two layers' drawn strengths, its centre pixel and the cap's sum over the other effects, at each step
+  async sunkeep(browser, url, out) {
+    const { context, page, errors } = await weatherPage(browser, url, { query: "?fx=heat,uv", driven: true, context: { viewport: { width: 640, height: 480 } } });
+    const fx = (detail) => page.evaluate((detail) => document.dispatchEvent(new CustomEvent("ecobot-fx", { detail })), detail);
+    await page.evaluate(() => { window.__c = document.querySelector("#sky canvas"); window.__g = window.__c.getContext("2d");
+      Sky.setSun({ rise: 354.36, set: 1241.24, now: 720, noon_el: 75.61 }); Sky.setTime(720); Sky.setSunPosition(0, 70); });
+    const look = (label) => page.evaluate((label) => {
+      Sky.advance(60);
+      const s = Sky.state(), r = s.heat.sun, d = __g.getImageData(Math.round(r.x), Math.round(r.y), 1, 1).data;
+      return { label, effects: s.effects, heat: s.drawn.heat, uv: s.drawn.uv, centre: [...d], cap: s.cap, others: Object.entries(s.drawn).filter(([k]) => !["heat", "uv", "rain", "gust"].includes(k)).reduce((a, [, v]) => a + v, 0), drawn: s.drawn };
+    }, label);
+    out.steps = [await look("alone")];
+    await page.evaluate(() => Sky.setWindSpeed(60, 120, true));
+    await fx({ heat: 1, uv: 1, wind: 1 });
+    out.steps.push(await look("wind"));
+    await page.evaluate(() => Sky.fling("cow"));
+    out.steps.push(await look("cow"));
+    await fx({ heat: 1, uv: 1, wind: 1, rain: 1 });
+    out.steps.push(await look("wind, rain and cow"));
+    await fx({ heat: 1, uv: 1 });
+    await page.evaluate(() => Sky.setWindSpeed(0, 0));
+    await drive(page, 200);
+    out.steps.push(await look("off"));
+    out.errors = errors;
+    await context.close();
+  },
+  // The gust's objects are in front of the sun's beams: with the UV at 11 a cow crossing at a pinned place (the seeded frames, the same
+  // each run) is drawn twice, with the sun's two layers on and off, alone and then with the wind, rain, haze and humidity (the cap below 1
+  // with the sun, humidity and ice, the cap below 1 with the sun on): each pixel the cow covers outright, with nothing else over it, is the cow's own colour over the beams; the cow at
+  // its own strength (drawn 1); the canvas' state left plain after a frame
+  async layering(browser, url, out) {
+    const look = async (fx, wind, sun) => {
+      const { context, page, errors } = await weatherPage(browser, url, { query: "?fx=gust", driven: true, context: { viewport: { width: 640, height: 480 } } });
+      const got = await page.evaluate(([fx, wind, sun]) => {
+        document.dispatchEvent(new CustomEvent("ecobot-fx", { detail: { ...fx, ...(sun ? { uv: 1, heat: 1 } : {}) } }));
+        Sky.setSun({ rise: 354.36, set: 1241.24, now: 720, noon_el: 75.61 }); Sky.setTime(720); Sky.setSunPosition(0, 70);
+        if (wind) Sky.setWindSpeed(60, 120, true);
+        Sky.fling("cow");
+        Sky.advance(90);
+        const c = document.querySelector("#sky canvas"), g = c.getContext("2d"), s = Sky.state(), f = s.gust.flyers[0];
+        const x = Math.max(0, Math.round(f.x) - 24), y = Math.max(0, Math.round(f.y) - 24);
+        return { px: Array.from(g.getImageData(x, y, 48, 48).data), drawn: s.drawn, effects: s.effects, order: s.effects,
+                 plain: [g.globalAlpha, g.globalCompositeOperation], cow: [f.x, f.y] };
+      }, [fx, wind, sun]);
+      await context.close();
+      got.errors = errors;
+      return got;
+    };
+    // (the pixels the cow covers outright, with nothing else over it: the lone cow's solid ones that the bare page shows the same)
+    const compare = (bare, sunny, ref) => {
+      let solid = 0, differ = 0;
+      for (let i = 0; i < bare.px.length; i += 4) {
+        if (ref.px[i + 3] !== 255 || [0, 1, 2, 3].some((j) => bare.px[i + j] !== ref.px[i + j])) continue;
+        solid++;
+        if ([0, 1, 2, 3].some((j) => sunny.px[i + j] !== ref.px[i + j])) differ++;
+      }
+      return { solid, differ, same_place: ref.cow[0] === sunny.cow[0] && ref.cow[1] === sunny.cow[1] };
+    };
+    const lone = [await look({}, false, false), await look({}, false, true)];
+    const crowd = { humidity: 1, ice: 1 };
+    const busy = [await look(crowd, false, false), await look(crowd, false, true)];
+    out.alone = compare(lone[0], lone[1], lone[0]);
+    out.busy = compare(busy[0], busy[1], lone[0]);
+    out.alone_drawn = lone[1].drawn;
+    out.busy_drawn = busy[1].drawn;
+    out.busy_bare_drawn = busy[0].drawn;
+    out.sun_effects = lone[1].effects;
+    out.plain = [lone[0].plain, lone[1].plain, busy[0].plain, busy[1].plain];
+    out.errors = [...lone[0].errors, ...lone[1].errors, ...busy[0].errors, ...busy[1].errors];
   },
   // A flash flood: the station's rain rate over 30 mm/h (not at 30): the water rising steadily to a quarter of the window's height,
   // its surface choppy all across and higher at the sides, the rain ending at it in ripples and splashes; its waves alone (one
@@ -2814,12 +3600,12 @@ const WEATHER = {
       await context.close();
       return seen;
     })();
-    // the station's rain rate: 30 mm/h, then just over it (the weather's time four times as fast)
+    // the server's bucket: 0.04 of full (a heavy rain rate with it: no flood), then full (the weather's time four times as fast)
     const { context, page, errors, reads } = await weatherPage(browser, url, { driven: true });
-    await reads({ rain_rate: 30 });
+    await reads({ rain_rate: 60, flood: 0.04 });
     out.at30 = await weatherSeen(page);
     await page.evaluate(() => Sky.timeScale(4));
-    await reads({ rain_rate: 30.1 });
+    await reads({ rain_rate: 60, flood: 1 });
     out.over = await weatherSeen(page);
     out.rising = await page.evaluate(() => new Promise((resolve) => {
       const rise = [], looks = [], splashes = [];
@@ -2854,7 +3640,7 @@ const WEATHER = {
       };
       __next(step);
     }));
-    await reads({ rain_rate: 30 });
+    await reads({ rain_rate: 23, flood: 0.04 });   // (the bucket under 0.05: off, the rain on)
     out.draining = await page.evaluate(() => new Promise((resolve) => {
       const f0 = Sky.state().flood, c0 = Sky.state().clock, effects = Sky.state().effects;
       let half = null;
@@ -2949,15 +3735,17 @@ const WEATHER = {
       await uv.context.close();
       return [seen, frost];
     })();
-    // the heat's red shafts at 35 °C, between and at 43 °C; and at 43 °C with the UV's shafts on too (small: cheap)
-    const hot = Promise.all([["heat", [{ heat: 0.3 }, { heat: 0.65 }, { heat: 1 }]], ["heat,uv", [{ heat: 1, uv: 1 }]]].map(async ([name, levels]) => {
-      const p = await weatherPage(browser, url, { query: `?fx=${name}`, driven: true, context: { viewport: { width: 640, height: 480 } } });
-      const seen = await heatSeen(p.page, levels);
-      seen.grid = (await gridPeak(p.page)).ratio;   // (its shafts' dithering)
+    // the sun's limb (the heat) with the UV's beams rooted on it, at each lean; the sun's lean through the day and by its real place (small: cheap)
+    const hot = (async () => {
+      const p = await weatherPage(browser, url, { query: "?fx=heat,uv", driven: true, context: { viewport: { width: 640, height: 480 } } });
+      const seen = await sunLook(p.page);
+      seen.cost = await sunCost(browser, url);
+      await p.page.evaluate(() => document.dispatchEvent(new CustomEvent("ecobot-fx", { detail: { heat: 1 } })));   // (the lean is the sun's, not the beams': none drawn while the clock runs on)
+      seen.sun = await sunSeen(p.page); seen.place = await placeSeen(p.page, require("./sun_days.json").days);
       seen.errors = p.errors;
       await p.context.close();
       return seen;
-    }));
+    })();
     // humidity's beads condensing on the glass and running down it over 3.6 minutes of the page's time (its weather's time 6 times as
     // fast), alone and with the wind, beside the rest (small: cheap) (heavy: 100 %); and light (91 %), watched for 2 minutes
     // light (91 %) and heavy (100 %) humidity's still beads after the same time (1500 frames, then the mean of ten counts 20 frames
@@ -3043,6 +3831,12 @@ const WEATHER = {
       await p.page.evaluate(() => Sky.timeScale(3));
       await lookable(p.page);
       const seen = await rainBeads(p.page, 100, 250, 0, 1);
+      // (how far, px, each rain bead (of the radii they landed with) would run down dry glass before it is too small to run: the physics' own
+      // steps of a px, a rain bead's)
+      seen.runs = await p.page.evaluate((radii) => {
+        const { after, run } = Sky.state().humidity.physics;
+        return radii.map((r) => { let px = 0; while (r >= run && px < 5000) { r = after(r, "dry", 1, 0, 0.5, "rain"); px++; } return px; });
+      }, seen.stuck.map((s) => s.r));
       await p.page.evaluate(() => Sky.timeScale(1));
       // (heavy still, its weather's own time (a frame 0.1 s: a stretch over a few), 30 s: the biggest setting off again after pauses)
       seen.stretching = await beadsWatched(p.page, 300);
@@ -3105,6 +3899,9 @@ const WEATHER = {
     const raining = Promise.all([["rain2"], ["rain2,wind"], ["rain2,wind", phoneSize]].map(async ([name, context], i) => {
       const p = await weatherPage(browser, url, { query: `?fx=${i === 1 ? "rain,wind" : name}`, context, driven: true });
       let light = null;
+      // (the rain alone: slanted by a breeze's reading, 6 km/h (about 18 degrees), under the 15 the wind effect comes on at; with no wind at all it
+      // falls straight down, which the slant tests check)
+      if (i === 0) await p.reads({ "Wind": 6 });
       if (i === 1) {
         await driveUntil(p.page, () => Sky.state().wind.hits >= 3);
         light = await p.page.evaluate(() => Sky.state().wind);
@@ -3173,7 +3970,7 @@ const WEATHER = {
     [out.humidity.alone, out.humidity.windy, out.humidityLight] = await beading;
     out.stillBeads = await counting;   // ([light, heavy])
     out.rainBeads = await sticking;
-    [out.heat, out.heatOver] = await hot;
+    out.heat = await hot;
     [out.rain.alone, out.rain.windy, out.rain.phone] = await raining;
     [out.bare, out.barePhone] = await bare;
     out.errors = [];
@@ -3186,6 +3983,111 @@ const WEATHER = {
   // ?fx=gust as the page opens (ignored: nothing sent, the word dropped from the URL; and beside "wind"), and on a phone the row
   // (every link, "gust" too, and "stop" in sight unscrolled). A frame
   // sequence of the three crossing kept as screenshots (SHOTS, when given)
+  // push: a strong wind pushing the humidity's beads' run downwind (?windspeed=, the test links' own effective speed): the push ratio at
+  // 0, 15, 30, 45 and 60 km/h, both sides; the mean way the beads run at 45 km/h from the west and the east, at 10 (vertical); a flat phone
+  // (pooled: no push), a phone tilted 30 degrees left in a rightward push (the vectors add); the trails laid along the slanted run (rows,
+  // no gaps), and a screenshot of the beads in a 40 km/h west wind (SHOTS, when given)
+  async push(browser, url, out) {
+    const shake = (page, x, y, z) => page.evaluate(([x, y, z]) => window.dispatchEvent(new DeviceMotionEvent("devicemotion", { accelerationIncludingGravity: { x, y, z } })), [x, y, z]);
+    const page = async (speed, way, extra = {}) => weatherPage(browser, url, { query: `?fx=humidity2,wind-${way}&windspeed=${speed}`, pace: 10, driven: true, context: { viewport: { width: 400, height: 300 } }, ...extra });
+    // the beads' run: the sum of each running bead's move (dx, dy), the way it was (degrees off straight down, positive rightward), and what the state said
+    const run = (p, frames = 400) => p.page.evaluate((frames) => {
+      Sky.timeScale(30);
+      const first = new Map(), last = new Map(), steps = new Map(), angles = [];
+      let n = 0;
+      while (n++ < frames && Sky.advance(1)) {
+        for (const b of Sky.state().humidity.beads) if (b.kind === "fog" && b.v > 0) {
+          if (!first.has(b.id)) first.set(b.id, [b.x, b.cy]);
+          last.set(b.id, [b.x, b.cy]);
+          steps.set(b.id, (steps.get(b.id) || 0) + 1);
+          angles.push(b.angle);
+        }
+      }
+      const moves = [...last].filter(([id]) => steps.get(id) >= 8).map(([id, [x, y]]) => [x - first.get(id)[0], y - first.get(id)[1]]);
+      const dx = moves.reduce((t, m) => t + m[0], 0), dy = moves.reduce((t, m) => t + m[1], 0);
+      const h = Sky.state().humidity;
+      return { running: moves.length, dx: dx / Math.max(moves.length, 1), dy: dy / Math.max(moves.length, 1), degrees: Math.atan2(dx, dy) * 180 / Math.PI,
+               ranOff: h.ranOff, push: h.windPush, tilt: Sky.state().tilt, angles: [Math.min(...angles), Math.max(...angles)], nAngles: angles.length };
+    }, frames);
+    out.errors = [];
+    out.ratio = {};
+    for (const way of ["west", "east"]) for (const speed of [0, 15, 30, 45, 60]) {
+      const p = await page(speed, way);
+      await p.page.evaluate(() => Sky.advance(5));
+      const w = await p.page.evaluate(() => Sky.state().humidity.windPush);
+      out.ratio[`${way}/${speed}`] = { p: w.p, side: w.side, factor: w.factor, push: w.push, angle: w.angle, speed: w.speed };
+      out.errors.push(...p.errors);
+      await p.context.close();
+    }
+    out.runs = {};
+    for (const [name, speed, way] of [["west45", 45, "west"], ["east45", 45, "east"], ["west10", 10, "west"], ["west0", 0, "west"], ["west25", 25, "west"]]) {
+      const p = await page(speed, way);
+      out.runs[name] = await run(p);
+      out.errors.push(...p.errors);
+      await p.context.close();
+    }
+    // the speeds' own, the same beads as vertical ones (sized(), PACE unchanged): the mean path length per running bead
+    // flat: pooled, nothing runs, no push
+    {
+      const p = await page(45, "west");
+      await shake(p.page, 0, 0, 9.8);
+      out.flat = await run(p);
+      out.errors.push(...p.errors);
+      await p.context.close();
+    }
+    // tilted 30 degrees to the left (the pull toward the left edge: the reading is minus the pull) in a rightward push: the unit pull
+    // (-0.5, 0.866) plus (0.6, 0): (0.1, 0.866), 6.6 degrees; in a leftward one 30 + 31 = 55.8 degrees leftward... both, and the tilt alone
+    out.tilted = {};
+    for (const [name, speed, way] of [["alone", 0, "west"], ["against", 45, "west"], ["with", 45, "east"]]) {
+      const p = await page(speed, way);
+      await shake(p.page, 4.9, 8.487, 0);
+      out.tilted[name] = await run(p);
+      out.errors.push(...p.errors);
+      await p.context.close();
+    }
+    // the trails: each running bead's rows (the latest 80 laid) one after another: none missing, their spans touching row to row (now and
+    // then a bead's one hop of a few px sideways onto a neighbour's trail, the lock-on's, aside); at 45 km/h, and at 0 for comparison
+    for (const [key, speed] of [["trails", 45], ["trailsUpright", 0]])
+    {
+      const p = await page(speed, "west");
+      out[key] = await p.page.evaluate(() => {
+        Sky.timeScale(30);
+        const h = () => Sky.state().humidity;
+        const seen = new Map();   // (each bead's trail's longest look, while it still runs)
+        for (let n = 0; n < 600 && Sky.advance(1); n++) if (n % 3 === 0) for (const b of h().beads) if (b.kind === "fog" && b.v > 0) {
+          const rows = h().trailOf(b.id);
+          if (rows.length >= (seen.get(b.id) || []).length) seen.set(b.id, rows);
+        }
+        const out = [];
+        for (const [id, rows] of seen) {
+          if (rows.length < 40) continue;
+          let gaps = 0, jumps = 0, wide = 0;
+          for (let i = 1; i < rows.length; i++) {
+            const a = rows[i - 1], b = rows[i];
+            if (Math.abs(b.y - a.y) > 1) jumps++;
+            if (b.left > a.left + a.w || a.left > b.left + b.w) gaps++;   // (a row's span not touching the last's)
+            wide = Math.max(wide, Math.abs(b.left - a.left));
+          }
+          // the rows' own run: x against y over them, degrees off straight down
+          const first = rows[0], last = rows[rows.length - 1];
+          out.push({ id, rows: rows.length, gaps, jumps, wide, ys: [first.y, last.y], degrees: Math.atan2((last.left + last.w / 2) - (first.left + first.w / 2), last.y - first.y) * 180 / Math.PI });
+        }
+        return out;
+      });
+      out.errors.push(...p.errors);
+      await p.context.close();
+    }
+    // the screenshot: 1024 x 768, humidity heavy with the push (40 km/h from the west), the glass wiped by a few trails
+    if (process.env.SHOTS) {
+      const p = await weatherPage(browser, url, { query: "?fx=humidity2,wind-west&windspeed=40", pace: 10, driven: true });
+      await p.page.evaluate(() => { Sky.timeScale(30); for (let n = 0; n < 1500 && Sky.advance(1); n++); });
+      await p.page.waitForTimeout(300);
+      await p.page.screenshot({ path: process.env.SHOTS });
+      out.shot = process.env.SHOTS;
+      out.errors.push(...p.errors);
+      await p.context.close();
+    }
+  },
   // tilt: a phone's gravity turning the humidity's beads' way (the page's own devicemotion listener, Sky.tilt): synthetic readings at
   // screen angles (the spec's convention, as Android's: at rest upright, y +9.8), where the beads run (the mean of their moves while
   // running: dx, dy; which edge, how many ran off), a phone flat (pooling: nothing runs, the beads merge into ever larger blobs) and the speed at angles from flat
@@ -3477,6 +4379,135 @@ const WEATHER = {
       await p.context.close();
     }));
   },
+  // gives: a bead gives way by its size and the steepness (the pinning: sin(alpha_crit) ~ 1 / r^2, r_crit = RUN_R / sqrt(s)), on a device with
+  // a tilt sensor (Sky.tilt at once, no smoothing): r_crit at 90, 30 and 10 degrees; at 10 and 30 degrees beads placed in clear fog,
+  // 20 s of the page's time: each placed bead's {r0, r (largest it reached), moved, held, gone}; the lean at r / r_crit 0.8, 0.99 and
+  // 1.03 (its offset, the drawn sprite against its own); the device levelled (flat; or 10 degrees from upright) with a bead running
+  async gives(browser, url, out) {
+    const pages = [];
+    const open = async () => {
+      const p = await weatherPage(browser, url, { query: "?fx=humidity2", pace: 10, driven: true, context: { viewport: { width: 400, height: 300 } } });
+      pages.push(p);
+      await p.page.evaluate(() => Sky.advance(150));
+      return p;
+    };
+    // clear spots in the fog (no bead within 9 px, 30 px apart across), each {x, y: its middle}
+    const place = (page, tilt, radii, frames) => page.evaluate(([tilt, radii, frames]) => {
+      const h0 = Sky.state().humidity, [W, H] = [h0.width, h0.height], spots = [];
+      for (let y = Math.round(H * 0.15); y < H * 0.8; y += 3) for (let x = 20; x < W - 20; x += 3) {
+        if (spots.length >= radii.length) break;
+        if (spots.some((s) => Math.abs(s.x - x) < 30)) continue;
+        if (h0.glassAt(x, y) !== "fog" || h0.glassAt(x, y + 12) !== "fog") continue;
+        if (h0.beads.every((b) => Math.hypot(b.x - x, b.cy - y) > 9)) spots.push({ x, y });
+      }
+      Sky.tilt(...tilt, Infinity);
+      const ids = h0.place(spots.slice(0, radii.length).map((s, i) => ({ x: s.x, y: s.y, r: radii[i] })));
+      const track = new Map(ids.map((id, i) => [id, { r0: radii[i], r: radii[i], x0: null, y0: null, moved: 0, held: 0, ran: 0, gone: false }]));
+      for (let n = 0; n < frames; n++) {
+        Sky.advance(1);
+        const byId = new Map(Sky.state().humidity.beads.map((b) => [b.id, b]));
+        for (const [id, t] of track) {
+          const b = byId.get(id);
+          if (!b) { t.gone = true; continue; }
+          if (t.x0 === null) { t.x0 = b.x; t.y0 = b.y; }
+          t.r = Math.max(t.r, b.r);
+          if (b.held) t.held++;
+          if (b.v > 0) t.ran++;
+          t.moved = Math.max(t.moved, Math.hypot(b.x - t.x0, b.y - t.y0));
+        }
+      }
+      return { spots: spots.length, tracked: [...track.values()], critical: Sky.state().humidity.critical };
+    }, [tilt, radii, frames]);
+    const at = (deg) => { const r = deg * Math.PI / 180; return [0, 9.8 * Math.sin(r), 9.8 * Math.cos(r)]; };
+    out.critical = {};
+    for (const deg of [90, 30, 10]) {
+      const p = await open();
+      await p.page.evaluate((t) => Sky.tilt(...t, Infinity), at(deg));
+      const h = await p.page.evaluate(() => ({ critical: Sky.state().humidity.critical, of: [1, 0.5, 0.17].map((s) => Sky.state().humidity.physics.critical(s)) }));
+      out.critical[deg] = h;
+      await p.context.close();
+    }
+    // (no sensor: RUN_R, nothing leans)
+    { const p = await open(); out.noSensor = await p.page.evaluate(() => ({ critical: Sky.state().humidity.critical, run: Sky.state().humidity.physics.run,
+                                  lean: Sky.state().humidity.beads.reduce((m, b) => Math.max(m, b.lean), 0) })); await p.context.close(); }
+    // (10 degrees: r_crit 3.36: none of 2.2-3.2 moves; a placed 3.6 runs. 30 degrees: r_crit 1.98: 2.2 runs, 1.8 stays)
+    const radiiTen = [3.6, 3.2, 3.0, 2.6, 2.2], radiiThirty = [2.2, 2.6, 1.8, 1.6, 3.0];
+    out.ten = [], out.thirty = [];
+    for (const [deg, radii, into] of [[10, radiiTen, out.ten], [10, [3.3, 2.6, 2.0], out.ten], [30, radiiThirty, out.thirty], [30, [1.6, 1.9, 2.6], out.thirty]]) {
+      const p = await open();
+      into.push(await place(p.page, at(deg), radii, 200));
+      await p.context.close();
+    }
+    // the lean: at 10 degrees (r_crit 3.36): r 2.69 (0.8), 3.33 (0.99), 3.46 (1.03), a few frames in (leaning in over 0.15 s)
+    out.lean = {};
+    for (const [name, r] of [["eight", 2.69], ["nearly", 3.33], ["over", 3.46]]) {
+      const p = await open();
+      out.lean[name] = await p.page.evaluate(([t, r]) => {
+        const h0 = Sky.state().humidity, [W, H] = [h0.width, h0.height];
+        let spot = null;
+        for (let y = Math.round(H * 0.15); y < H * 0.8 && !spot; y += 3) for (let x = 20; x < W - 20 && !spot; x += 3) {
+          if (h0.glassAt(x, y) === "fog" && h0.glassAt(x, y + 12) === "fog" && h0.beads.every((b) => Math.hypot(b.x - x, b.cy - y) > 9)) spot = [x, y];
+        }
+        Sky.tilt(...t, Infinity);
+        const [id] = h0.place([{ x: spot[0], y: spot[1], r }]);
+        const frames = [];
+        for (let n = 0; n < 12; n++) {
+          Sky.advance(1);
+          const h = Sky.state().humidity, b = h.beads.find((q) => q.id === id);
+          if (!b) break;
+          frames.push({ r: b.r, ratio: b.r / h.critical, lean: b.lean, dx: b.leanDx, dy: b.leanDy, held: b.held, v: b.v, stretch: b.stretch,
+                        drawnH: b.drawn && b.drawn[3], ownH: b.bottom - Math.floor(b.y), y: b.y, drawnTop: b.drawn && b.drawn[1], critical: h.critical });
+        }
+        return frames;
+      }, [at(10), r]);
+      await p.context.close();
+    }
+    // giving way: r 3.0 held at 10 degrees (leaning), then the glass steepened to 30 degrees (r_crit 1.98): each frame {lean, v, stretch, drawn
+    // height against its own}
+    { const p = await open();
+      out.release = await p.page.evaluate(([ten, thirty]) => {
+        const h0 = Sky.state().humidity, [W, H] = [h0.width, h0.height];
+        let spot = null;
+        for (let y = Math.round(H * 0.15); y < H * 0.8 && !spot; y += 3) for (let x = 20; x < W - 20 && !spot; x += 3) {
+          if (h0.glassAt(x, y) === "fog" && h0.glassAt(x, y + 12) === "fog" && h0.beads.every((b) => Math.hypot(b.x - x, b.cy - y) > 9)) spot = [x, y];
+        }
+        Sky.tilt(...ten, Infinity);
+        const [id] = h0.place([{ x: spot[0], y: spot[1], r: 3.0 }]);
+        const frame = () => { const b = Sky.state().humidity.beads.find((q) => q.id === id); return { lean: b.lean, v: b.v, stretch: b.stretch, held: b.held, drawnH: b.drawn && b.drawn[3], ownH: b.bottom - Math.floor(b.y) }; };
+        for (let n = 0; n < 12; n++) Sky.advance(1);
+        const held = frame();
+        Sky.tilt(...thirty, Infinity);
+        const frames = [];
+        for (let n = 0; n < 12; n++) { Sky.advance(1); frames.push(frame()); }
+        return { held, frames };
+      }, [at(10), at(30)]);
+      await p.context.close(); }
+    // levelling: a bead of r 3.0 running upright (r_crit 1.4); then flat, or 10 degrees from upright (r_crit 3.36): its run's move each
+    // frame (px), 10 frames (1 s)
+    out.level = {};
+    for (const [name, to] of [["flat", [0, 0, 9.8]], ["gentle", at(10)]]) {
+      const p = await open();
+      out.level[name] = await p.page.evaluate(([to]) => {
+        const h0 = Sky.state().humidity, [W, H] = [h0.width, h0.height];
+        let spot = null;
+        for (let y = Math.round(H * 0.15); y < H * 0.8 && !spot; y += 3) for (let x = 20; x < W - 20 && !spot; x += 3) {
+          if (h0.glassAt(x, y) === "fog" && h0.glassAt(x, y + 12) === "fog" && h0.beads.every((b) => Math.hypot(b.x - x, b.cy - y) > 9)) spot = [x, y];
+        }
+        Sky.tilt(0, 9.8, 0, Infinity);
+        const [id] = h0.place([{ x: spot[0], y: spot[1], r: 3.0 }]);
+        const pos = () => { const b = Sky.state().humidity.beads.find((q) => q.id === id); return b ? [b.y, b.v] : null; };
+        for (let n = 0; n < 20; n++) Sky.advance(1);
+        const before = pos();
+        Sky.tilt(...to, Infinity);
+        const moves = [];
+        let last = pos();
+        for (let n = 0; n < 12; n++) { Sky.advance(1); const now = pos(); moves.push(now && last ? [Math.hypot(0, now[0] - last[0]), now[1]] : null); last = now; }
+        return { before, moves };
+      }, [to]);
+      await p.context.close();
+    }
+    out.errors = pages.flatMap((p) => p.errors);
+  },
   async gust(browser, url, out) {
     const opened = (async () => {   // (beside the rest)
       const p = await weatherPage(browser, url, { query: "?fx=gust", driven: true });
@@ -3571,6 +4602,607 @@ const WEATHER = {
     out.opened = await opened;
     out.phone = await phone;
   },
+
+  // The wind's direction (Sky.setWind; the page's: the Wind direction tile's reading, or the test link's ?fx=wind-east / wind-west):
+  // which side each reading calls for and how a flip eases; then each effect with the wind blowing leftward (wind-east) and
+  // rightward (wind-west), side by side on pages of their own (the same seed, so the same weather: the rightward mirrors the leftward)
+  // The rain's slant: a continuous function of the live wind's speed (Sky.setWindSpeed), settled at each speed (no wind effect, then
+  // with it), rightward too; eased in a few seconds, never a jump (at 60 frames a second); the streaks' tilts; its coverage of the width
+  async slant(browser, url, out) {
+    const p = await weatherPage(browser, url, { query: "?fx=rain2", driven: true });
+    // (each speed held long enough to settle: frames of 0.1 s of the weather's time, 20 s)
+    const settle = (kmh, gust = 0) => p.page.evaluate(([kmh, gust]) => {
+      Sky.timeScale(3);
+      Sky.setWindSpeed(kmh, gust);
+      Sky.advance(200);
+      Sky.timeScale(1);
+      const r = Sky.state().rain;
+      return { slantDeg: r.slantDeg, slant: r.slant, speed: r.speed, target: r.target, vxMax: r.vxMax, tilts: r.tilts, mirrored: r.mirrored, vx: r.vx, layers: r.layers };
+    }, [kmh, gust]);
+    out.speeds = {};
+    for (const kmh of [0, 2, 5, 10, 20, 40, 60, 100]) out.speeds[kmh] = await settle(kmh);
+    out.gust = await settle(10, 30);   // (speed 10, gust 30: 10 + 0.3 * 20 = 16 km/h)
+    out.noGust = await settle(10, 4);   // (a gust under the speed adds nothing)
+    // the tilts in use, speed by speed (0 to 40 km/h in steps of 2): every sprite step, drawn
+    out.tilts = [];
+    for (let kmh = 0; kmh <= 40; kmh += 2) out.tilts.push((await settle(kmh)).tilts);
+    out.tiltSteps = await p.page.evaluate(() => Sky.state().rain.tiltSteps);
+    // no wind, the wind effect on too (its leaves, its gust bands): every drop straight down; and with it on, wind: still the same
+    out.calm = await settle(0);
+    await p.page.evaluate(() => Sky.set({ rain: 1, wind: 1 }, true));
+    await p.page.evaluate(() => Sky.advance(150));
+    out.calmWind = await settle(0);
+    out.calmWind.effects = await p.page.evaluate(() => Sky.state().effects);
+    out.blowing = await settle(20);   // (the wind effect on: the bands push and bunch the drops, their mean still slanted that way)
+    // a jump in the wind's speed at 60 frames a second: the slant's step each frame
+    out.jump = await p.page.evaluate(() => {
+      Sky.set({ rain: 1 }, true);
+      Sky.advance(60);
+      Sky.timeScale(0.5);   // (frames of a 60th of a second)
+      Sky.setWindSpeed(0, 0);
+      Sky.advance(600);
+      const at = () => Sky.state().rain.slantDeg, up = [at()], down = [];
+      Sky.setWindSpeed(40, 0);
+      for (let i = 0; i < 600; i++) { Sky.advance(1); up.push(at()); }
+      Sky.setWindSpeed(0, 0);
+      for (let i = 0; i < 600; i++) { Sky.advance(1); down.push(at()); }
+      Sky.timeScale(1);
+      const steps = (a) => Math.max(...a.map((v, i) => i ? Math.abs(v - a[i - 1]) : 0));
+      const to = (a, deg) => a.findIndex((v) => Math.abs(v) >= deg) / 60;   // (s until it has got that far)
+      return { vt: Sky.state().rain.layers[1].vt, maxUp: steps(up), maxDown: steps(down), final: up[up.length - 1], upTo50: to(up, 50), upSecondsHalf: to(up, up[up.length - 1] * 0.5),
+               downSecondsHalf: down.findIndex((v) => v <= up[up.length - 1] * 0.5) / 60, back: down[down.length - 1], monotonic: up.every((v, i) => i === 0 || v >= up[i - 1] - 1e-9) };
+    });
+    // rightward: the exact mirror (a negative angle, the streaks mirrored, the drops moving right)
+    out.rightward = await p.page.evaluate(() => {
+      Sky.setWind(1);
+      Sky.setWindSpeed(20, 0);
+      Sky.timeScale(3);
+      Sky.advance(150);
+      Sky.timeScale(1);
+      const r = Sky.state().rain;
+      return { slantDeg: r.slantDeg, vx: r.vx, mirrored: r.mirrored, drops: Sky.state().particles.rain, flips: Sky.state().windFlips };
+    });
+    // coverage across the window's width at the capped slant, each way: the drops on screen in the lower half, over eight columns, from
+    // many looks: none bare
+    out.coverage = {};
+    for (const way of [-1, 1]) {
+      out.coverage[way] = await p.page.evaluate((way) => {
+        Sky.setWind(way);
+        Sky.setWindSpeed(80, 0);
+        Sky.timeScale(3);
+        Sky.advance(150);
+        Sky.timeScale(1);
+        const cols = new Array(8).fill(0), top = new Array(8).fill(0);
+        const { width } = Sky.state().rain;
+        for (let i = 0; i < 120; i++) {
+          Sky.advance(2);
+          for (const x of Sky.state().rain.xs) cols[Math.min(7, Math.floor(x / width * 8))]++;
+        }
+        return { cols, deg: Sky.state().rain.slantDeg };
+      }, way);
+    }
+    // the path speed, the streaks' length and the landing rate at 0, 11, 25 and 60 km/h (no wind effect: just the rain): the drops' speed
+    // along their path over their layer's vertical speed (1 / cos(angle)), the downward speed over it (1), the streaks' mean length along theirs, and the drops
+    // landed over 60 s of the weather's time (no wind: the page's gusts don't push)
+    out.paths = {};
+    for (const kmh of [0, 11, 25, 60]) {
+      await settle(kmh);
+      out.paths[kmh] = await p.page.evaluate(() => {
+        Sky.set({ rain: 1, wind: 0 }, true);
+        Sky.advance(50);
+        const r0 = Sky.state().rain, from = r0.landed;
+        let ratio = 0, down = 0, len = 0, count = 0, n = 0;
+        for (let i = 0; i < 600; i++) {
+          Sky.advance(1);
+          const r = Sky.state().rain;
+          ratio += r.pathRatio; down += r.downRatio; len += r.streakLen; count += Sky.state().particles.rain; n++;
+        }
+        const r = Sky.state().rain;
+        return { path: ratio / n, down: down / n, streak: len / n, drops: count / n, landed: r.landed - from, deg: r.slantDeg, layers: r.layers.map((l) => l.angleDeg) };
+      });
+    }
+    // the test link's wind (?fx=rain2,wind: simulated 11 km/h, no reading above it): the slant it gives
+    const link = await weatherPage(browser, url, { query: "?fx=rain2,wind", driven: true });
+    out.link = await link.page.evaluate(() => { Sky.timeScale(3); Sky.advance(200); Sky.timeScale(1); const r = Sky.state().rain; return { deg: r.slantDeg, speed: r.speed, layers: r.layers.map((l) => l.angleDeg), rate: r.rate }; });
+    await link.context.close();
+    // the splashes: sideways spread (their x as drawn against where the drop landed) isn't asserted; no error is
+    out.errors = p.errors;
+    await p.context.close();
+    return out;
+  },
+
+  // The rain's drop sizes (Sky.setRainRate): at each rate R (mm/h) the median drop D0, each layer's drop size, terminal speed, lean at
+  // 25 km/h and vertical speed, and the landing bead's radius, settled
+  async drops(browser, url, out) {
+    const p = await weatherPage(browser, url, { query: "?fx=rain2", driven: true });
+    out.rates = {};
+    for (const rate of [0, 0.2, 0.5, 1, 5, 10, 50, 100, 500]) {
+      out.rates[rate] = await p.page.evaluate((rate) => {
+        Sky.setRainRate(rate);
+        Sky.setWindSpeed(25, 0);
+        Sky.timeScale(3);
+        Sky.advance(200);
+        Sky.timeScale(1);
+        const r = Sky.state().rain;
+        return { rate: r.rate, d0: r.d0, beadR: r.beadR, layers: r.layers, slantDeg: r.slantDeg };
+      }, rate);
+    }
+    out.errors = p.errors;
+    await p.context.close();
+  },
+
+  // The wind's eddies: how often new ones rise, over a long stretch of the weather's time (each of the page's slots in turn: a life, a rest)
+  async eddies(browser, url, out) {
+    const p = await weatherPage(browser, url, { query: "?fx=wind", driven: true });
+    out.run = await p.page.evaluate(() => {
+      Sky.timeScale(3);
+      Sky.advance(100);   // (past the opening's part-way cycles)
+      const w0 = Sky.state().wind, t0 = Sky.clock().clock, from = w0.eddyRises;
+      let live = 0, n = 0;
+      for (let i = 0; i < 4000; i++) { Sky.advance(1); const w = Sky.state().wind; live += w.eddyStates.length; n++; }
+      const w = Sky.state().wind;
+      Sky.timeScale(1);
+      return { rises: w.eddyRises - from, seconds: Sky.clock().clock - t0, slots: w.eddySlots, live: live / n };
+    });
+    out.errors = p.errors;
+    await p.context.close();
+  },
+
+  async direction(browser, url, out) {
+    const small = { viewport: { width: 640, height: 480 } };
+    const errored = [];   // (every page's console errors, to the end)
+    const open = async (query, extra = {}) => { const p = await weatherPage(browser, url, { query, driven: true, context: small, ...extra }); errored.push(p.errors); return p; };
+    const dirs = () => ({ dir: Sky.state().windDir, target: Sky.state().windTarget, factor: Sky.state().windFactor, flips: Sky.state().windFlips });
+    // each reading (degrees, where the wind comes from) and the way called for: the page opens leftward; 0, 180, 360 and none hold it
+    const readings = async () => {
+      const p = await open("?fx=wind");
+      const seq = [];
+      out.start = await p.page.evaluate(dirs);
+      for (const v of [180, 90, 270, 0, 180, 360, 359.5, 0.5, 270, null, 180, 45, 315.5, 360, 179.5, 180.5]) {
+        await p.reads({ "Wind direction": v });
+        await drive(p.page, 1);
+        seq.push([v, (await p.page.evaluate(dirs)).target]);
+      }
+      out.readings = seq;
+      out.readingErrors = p.errors;
+      await p.context.close();
+    };
+    // a flip: the factor across over seconds, no frame's jump; the wind's own at once with nothing drawn
+    const flip = async () => {
+      const p = await open("?fx=wind");
+      await drive(p.page, 90);
+      await p.reads({ "Wind direction": 270 });
+      out.flip = await p.page.evaluate(() => {
+        const f = [Sky.state().windFactor], sides = [Sky.state().windDir], vx = [Sky.state().wind.vx];
+        for (let i = 0; i < 300; i++) { Sky.advance(1); const s = Sky.state(); f.push(s.windFactor); sides.push(s.windDir); vx.push(s.wind.vx); }
+        const steps = f.slice(1).map((v, i) => Math.abs(v - f[i]));
+        const crossed = f.findIndex((v) => v > 0);
+        return { first: f[0], last: f[f.length - 1], maxStep: Math.max(...steps), crossedAt: crossed, flips: Sky.state().windFlips, sides: [sides[0], sides[sides.length - 1]],
+                 monotonic: f.every((v, i) => i === 0 || v >= f[i - 1]), vx: [vx[0], vx[crossed], vx[vx.length - 1]], seconds: f.findIndex((v) => v >= 0.999) / 30 };
+      });
+      // flipped again, partway: back the other way without a jump
+      await p.reads({ "Wind direction": 90 });
+      out.flipBack = await p.page.evaluate(() => {
+        const f = [];
+        for (let i = 0; i < 400; i++) { Sky.advance(1); f.push(Sky.state().windFactor); }
+        return { maxStep: Math.max(...f.slice(1).map((v, i) => Math.abs(v - f[i]))), last: f[f.length - 1] };
+      });
+      out.flipErrors = p.errors;
+      await p.context.close();
+    };
+    // with the wind alone, rightward the exact mirror of leftward: the canvases after the same frames, one flipped
+    const mirror = async (query, frames) => {
+      const seen = {};
+      for (const way of ["east", "west"]) {
+        const p = await open(`${query},wind-${way}`);
+        await drive(p.page, frames);
+        seen[way] = await p.page.evaluate(() => {
+          const c = document.querySelector("#sky canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+          return { w: c.width, h: c.height, data: Array.from(d.data), state: Sky.state().wind, dir: Sky.state().windDir };
+        });
+        seen[way].errors = p.errors;
+        await p.context.close();
+      }
+      const { w, h, data: a } = seen.east, b = seen.west.data;
+      let wrong = 0, ink = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4, j = (y * w + (w - 1 - x)) * 4;
+        if (a[i + 3]) ink++;
+        if (a[i] !== b[j] || a[i + 1] !== b[j + 1] || a[i + 2] !== b[j + 2] || a[i + 3] !== b[j + 3]) wrong++;
+      }
+      return { dirs: [seen.east.dir, seen.west.dir], vx: [seen.east.state.vx, seen.west.state.vx], ink, wrong, size: [w, h],
+               errors: [...seen.east.errors, ...seen.west.errors] };
+    };
+    // the haze: its pan over 6 s each way, and its motes' mean move
+    const haze = async (way) => {
+      const p = await open(`?fx=haze3,wind-${way}`);
+      await drive(p.page, 60);
+      const r = await p.page.evaluate(() => {
+        const at = () => new Map(Sky.state().haze.motes.map((m) => [m[0], m[1]]));
+        const a = at(), s0 = Sky.state().haze.slide;
+        Sky.advance(180);
+        const b = at(), moved = [...a.keys()].filter((k) => b.has(k) && Math.abs(b.get(k) - a.get(k)) < 300).map((k) => b.get(k) - a.get(k));
+        const m = Sky.state().haze.motes;
+        return { moved: moved.reduce((x, y) => x + y, 0) / Math.max(moved.length, 1), n: moved.length, slide: Sky.state().haze.slide - s0,
+                 motes: m.length, size: Sky.state().size };
+      });
+      r.errors = p.errors;
+      await p.context.close();
+      return r;
+    };
+    // the rain: its drops' mean speed across, how many drawn mirrored, with and without the wind
+    const rain = async (way, withWind) => {
+      const p = await open(`?fx=rain2${withWind ? `,wind-${way}` : ""}`);
+      if (!withWind) await p.reads({ "Wind direction": way === "east" ? 90 : 270, "Wind": 12 });   // (a breeze: the slant follows its speed)
+      await drive(p.page, 120);
+      const r = await rainSeen(p.page, 2000);
+      r.mirrored = await p.page.evaluate(() => Sky.state().rain.mirrored);
+      r.drops = await p.page.evaluate(() => Sky.state().particles.rain);
+      r.errors = p.errors;
+      await p.context.close();
+      return r;
+    };
+    // the frog and the flood's waves: where the frog is as it comes and goes, its sprites (as drawn, each rows mirrored) against
+    // the other way's; the waves' pulse
+    const frog = async (way) => {
+      const p = await open(`?fx=rain3,wind-${way}`, { seed: 0 });
+      const got = await p.page.evaluate(() => {
+        const g = document.querySelector("#sky canvas").getContext("2d"), draw = g.drawImage, seen = new Map(), at = [];
+        g.drawImage = function (...args) {
+          const img = args[0];
+          if (img && img.width === 47 && img.height === 8) {   // (the frog's top)
+            const d = img.getContext("2d").getImageData(0, 0, 47, 8).data;
+            seen.set(Array.from(d).join(","), Array.from({ length: 8 }, (_, y) => Array.from({ length: 47 }, (_, x) => Array.from(d.slice((y * 47 + x) * 4, (y * 47 + x) * 4 + 4)).join("/")).join(" ")));
+          }
+          return draw.apply(this, args);
+        };
+        let n = 0, first = null, last = null;
+        while (n++ < 3000 && Sky.advance(1)) {   // (the first frog, then 8 s of it)
+          const fl = Sky.state().flood, f = fl.frog;
+          if (!f) continue;
+          if (!first) first = { x: f.x };
+          last = f;
+          if (at.push(f.x) >= 240) break;
+        }
+        delete g.drawImage;
+        return { first, width: Sky.state().size[0], travelled: last ? last.x - first.x : 0, frames: at.length, flipped: last && last.flipped,
+                 pics: [...seen.values()] };
+      });
+      got.errors = p.errors;
+      await p.context.close();
+      return got;
+    };
+    const waves = async () => {
+      const p = await open("?fx=rain3,wind-west");
+      await drive(p.page, 60);   // (the wind faded in)
+      const r = await p.page.evaluate(() => {
+        const f = Sky.state().flood, W = 400, every = 0.05, s = 3, ended = (drift) => {
+          const h = f.waves(W, 200, 4, s, every, drift).pop();
+          const best = (lo, hi) => { let at = lo; for (let i = lo; i < hi; i++) if (h[i] < h[at]) at = i; return at; };
+          // the pulse pushed down splits, a dip running each way: how far each has gone
+          return { right: best(201, W - 40) - 200, left: 200 - best(40, 199) };
+        };
+        return { still: ended(0), downRight: ended(f.PUSH), downLeft: ended(-f.PUSH), push: f.push, PUSH: f.PUSH, wave: f.wave };
+      });
+      r.errors = p.errors;
+      await p.context.close();
+      return r;
+    };
+    // the gust: something flung with each way blowing: its side, its path, its sprite
+    const gust = async (way, kind) => {
+      const p = await open(`?fx=wind-${way}`);
+      await drive(p.page, 40);
+      const r = await p.page.evaluate((kind) => {
+        const g = Sky.fling(kind), a = Sky.state().gust.flyers[0], xs = [a.x];
+        for (let i = 0; i < 60; i++) { Sky.advance(1); const f = Sky.state().gust.flyers[0]; if (f) xs.push(f.x); }
+        return { kind: g, to: a.to, x0: xs[0], x1: xs[xs.length - 1], width: Sky.state().size[0] };
+      }, kind);
+      r.errors = p.errors;
+      await p.context.close();
+      return r;
+    };
+    await Promise.all([readings(), flip()]);
+    out.mirrorWind = await mirror("?fx=wind", 240);
+    out.haze = { east: await haze("east"), west: await haze("west") };
+    out.rain = { east: await rain("east", true), west: await rain("west", true), eastRead: await rain("east", false), westRead: await rain("west", false) };
+    out.frog = { east: await frog("east"), west: await frog("west") };
+    out.waves = await waves();
+    out.gust = { east: await gust("east", "cow"), west: await gust("west", "cow"), chickenWest: await gust("west", "chicken") };
+    // everything on and the wind turning each way twice, a frog crossing, a gust flung: no error, every effect still going
+    const p = await open("?fx=haze4,rain3,wind,humidity,ice");
+    await drive(p.page, 900);
+    await p.page.evaluate(() => Sky.fling("barn"));
+    await p.reads({ "Wind direction": 270 });
+    await drive(p.page, 400);
+    await p.reads({ "Wind direction": 45 });
+    await drive(p.page, 400);
+    await p.reads({ "Wind direction": 300 });
+    await drive(p.page, 400);
+    out.busy = await p.page.evaluate(() => ({ flips: Sky.state().windFlips, dir: Sky.state().windDir, effects: Sky.state().effects, leaves: Sky.state().wind.leaves }));
+    await p.context.close();
+    out.errors = errored.flat();
+  },
+
+  // The wind turning, its eddies: the air set up by hand (Sky.lab: one eddy held still, one leaf, no random turbulence unless asked), the
+  // wind turned (Sky.setWind) and each frame recorded: the eddy's swirl (Sky.air) undisturbed, a leaf in the eddy veering through up on
+  // the first turn and down on the second, one outside any eddy reversing along its line, one in a weak eddy half and half
+  // The leaves' pace follows the measured wind (the effective speed: the reading plus 0.3 of the gust over it, eased): k = clamp(0.4 + 0.024 s,
+  // 0.5, 1.6), Sky.state().wind.k; the leaves' mean speed across scales with it; a test link's wind (11 km/h, forced): k = 1
+  async pace(browser, url, out) {
+    const p = await weatherPage(browser, url, { driven: true });
+    await p.page.evaluate(() => Sky.set({ wind: 1 }, true));
+    const run = (kmh, gust) => p.page.evaluate(([kmh, gust]) => {
+      Sky.setWindSpeed(kmh, gust);
+      Sky.advance(400);   // (settled: the speed eased in about 2 to 4 s of the weather's time)
+      const k = Sky.state().wind.k, speed = Sky.state().wind.speed;
+      let sum = 0, n = 0;
+      for (let i = 0; i < 1500; i++) { Sky.advance(1); const w = Sky.state().wind; sum += Math.abs(w.vx); n++; }
+      return { k, speed, mean: sum / n };
+    }, [kmh, gust]);
+    out.speeds = {};
+    for (const kmh of [0, 15, 25, 40, 60]) out.speeds[kmh] = await run(kmh, kmh);
+    out.gust = await run(10, 40);   // (10 + 0.3 * 30 = 19 km/h)
+    // the factor eases: from 25 to 60 km/h it rises smoothly over a few seconds, never a jump
+    out.eased = await p.page.evaluate(() => {
+      Sky.setWindSpeed(25, 25); Sky.advance(300);
+      const ks = [Sky.state().wind.k];
+      Sky.setWindSpeed(60, 60);
+      for (let i = 0; i < 100; i++) { Sky.advance(1); ks.push(Sky.state().wind.k); }
+      return { first: ks[0], last: ks[ks.length - 1], maxStep: Math.max(...ks.slice(1).map((v, i) => Math.abs(v - ks[i]))), monotonic: ks.every((v, i) => !i || v >= ks[i - 1] - 1e-9) };
+    });
+    out.errors = p.errors;
+    await p.context.close();
+    // the test link's wind over the real calm (11 km/h simulated, the real 0): the pace it always had
+    const link = await weatherPage(browser, url, { query: "?fx=wind", driven: true });
+    out.link = await link.page.evaluate(() => { Sky.advance(300); const w = Sky.state().wind; return { k: w.k, speed: w.speed }; });
+    // ... and over a real wind above its 11 km/h, the real one rules
+    await link.reads({ Wind: 40 });
+    out.linkOver = await link.page.evaluate(() => { Sky.advance(300); const w = Sky.state().wind; return { k: w.k, speed: w.speed }; });
+    out.linkErrors = link.errors;
+    await link.context.close();
+  },
+
+  // A reading hovering at a mark doesn't toggle the effect: the fog on from 90 % kept on down to 85 %; the flood has none (its depth, the
+  // server's bucket, is slow itself): on from 0.05, off below it; a page load starts with the plain mark
+  async hysteresis(browser, url, out) {
+    const p = await weatherPage(browser, url, { driven: true });
+    const seq = async (key, values, level) => {
+      const seen = [];
+      for (const v of values) { await p.reads({ [key]: v }); await drive(p.page, 5); seen.push([v, (await weatherSeen(p.page)).levels[level] > 0]); }
+      return seen;
+    };
+    out.fog = await seq("Humidity", [91, 88, 86, 85, 84, 88, 91, 89.9, 85, 84.9], "humidity");
+    await p.reads({ Humidity: 50 });
+    out.flood = await seq("flood", [0.06, 0.05, 0.049, 0.06, 0.04, 0.2, 0.05, 0.04], "flood");   // (no hysteresis: at 0.05 and over)
+    await p.reads({ flood: 0 });
+    out.rateOnly = [];   // (the rain rate alone, however heavy, calls for no flood)
+    for (const rate of [31, 60, 120]) { await p.reads({ rain_rate: rate }); await drive(p.page, 5); out.rateOnly.push((await weatherSeen(p.page)).levels.flood); }
+    await p.reads({ rain_rate: 0 });
+    out.errors = p.errors;
+    await p.context.close();
+    // a new page: 88 % is not enough to start it, nor 27 mm/h
+    const q = await weatherPage(browser, url, { driven: true });
+    await q.reads({ Humidity: 88, rain_rate: 27, flood: 0.04 });
+    await drive(q.page, 5);
+    const seen = await weatherSeen(q.page);
+    out.fresh = { fog: seen.levels.humidity, flood: seen.levels.flood };
+    out.freshErrors = q.errors;
+    await q.context.close();
+  },
+
+  // The flood's water follows the server's bucket depth (data.flood.depth): its level a depth * 0.25 of the window's, easing; not below
+  // 0.05; a frog only from 0.9 of full
+  async bucket(browser, url, out) {
+    const { context, page, errors, reads } = await weatherPage(browser, url, { driven: true });
+    await page.evaluate(() => Sky.timeScale(4));
+    const settle = async (depth) => {
+      await reads({ flood: depth });
+      await driveUntil(page, (want) => { const f = Sky.state().flood; return want < 0.05 ? f.depth === 0 : f.full > 0 && Math.abs(f.depth - want * f.full) < 0.01; }, depth, 4000);
+      return page.evaluate(() => { const f = Sky.state().flood; return { depth: f.depth, full: f.full, frogs: f.frogs, nextFrog: f.nextFrog, since: f.since, level: Sky.state().levels.flood }; });
+    };
+    out.levels = [];
+    for (const d of [0.04, 0.3, 0.6, 0.05, 0.2, 0.04, 0]) out.levels.push({ want: d, ...await settle(d) });
+    // (rising: no faster than full / RISE s, draining no faster than full / DRAIN s; eased, not a jump)
+    await reads({ flood: 0 });
+    await driveUntil(page, () => Sky.state().flood.depth === 0);
+    await reads({ flood: 0.5 });
+    out.ease = await page.evaluate(() => { const f = Sky.state().flood, c0 = Sky.state().clock; Sky.advance(1); const s = Sky.state(); return { step: s.flood.depth, dt: s.clock - c0, full: f.full }; });
+    // (the frog: not in water 0.85 of full, however long; some time at 0.95)
+    await settle(0.85);
+    await page.evaluate(() => Sky.timeScale(20));
+    const t0 = await page.evaluate(() => Sky.state().clock);
+    await driveUntil(page, (t0) => Sky.state().clock > t0 + 1500, t0, 20000);
+    out.shallow = await page.evaluate(() => { const f = Sky.state().flood; return { frogs: f.frogs, depth: f.depth, full: f.full, nextFrog: f.nextFrog, since: f.since }; });
+    await reads({ flood: 0.95 });
+    await driveUntil(page, () => Sky.state().flood.frogs >= 1, null, 20000);
+    out.deep = await page.evaluate(() => { const f = Sky.state().flood; return { frogs: f.frogs, depth: f.depth, full: f.full }; });
+    out.errors = errors;
+    await context.close();
+  },
+  // The haze's opacity from the air sensor's PM2.5 (data.pm25): the curve 1 - exp(-0.01457 pm), continuous across the bands' edges; the
+  // band's pattern changing at them; the tint continuous; none below 9 µg/m3; a page's reading low-passed to it and drawn at it
+  async pm25(browser, url, out) {
+    const { context, page, errors, reads } = await weatherPage(browser, url, { driven: true });
+    out.curve = await page.evaluate(() => {
+      const of = Sky.state().haze.of, opacity = {}, pms = [0, 5, 8, 8.5, 9, 20, 35, 55, 100, 150, 250, 400, 1000];
+      for (const pm of pms) opacity[pm] = of(pm).opacity;
+      let worst = 0, tint = 0, last = of(9);
+      for (let pm = 9.5; pm <= 400; pm += 0.5) {   // (a step of 0.5 ug/m3: per ug/m3, twice)
+        const now = of(pm);
+        worst = Math.max(worst, 2 * Math.abs(now.opacity - last.opacity));
+        for (let k = 0; k < 2; k++) for (let c = 0; c < 3; c++) tint = Math.max(tint, 2 * Math.abs(now.rgb[k][c] - last.rgb[k][c]));
+        last = now;
+      }
+      return { opacity, worst, tint, steady: [of(5).tint, of(22).tint, of(500).tint, of(900).tint], mids: [of(22.2).pos, of(45.4).pos, of(90.4).pos, of(175.4).pos, of(275.4).pos] };
+    });
+    const hazeNow = () => page.evaluate(() => { const h = Sky.state().haze, s = Sky.state(); return { effects: s.effects, level: h.level, pm25: h.pm25, opacity: h.opacity, drawn: h.drawn,
+                                                                                            tint: h.tint, look: h.look, renders: h.renders, pending: h.pending, settling: h.settling }; });
+    const settled = async (readings, want) => {   // (read, the weather's time on until the low-pass and any bake have settled)
+      await reads(readings);
+      await page.evaluate(() => Sky.timeScale(8));
+      await driveUntil(page, (want) => { const h = Sky.state().haze; return (want === null ? h.level === 0 : h.level > 0 && Math.abs(h.pm25 - want) < 0.05) && !h.pending && !h.settling; }, want, 6000);
+      await drive(page, 30);
+      return hazeNow();
+    };
+    const meanAlpha = () => page.evaluate(() => { const c = document.querySelector("#sky canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let a = 0; for (let i = 3; i < d.length; i += 4) a += d[i]; return a / (d.length / 4) / 255; });
+    // below 9 none (the AQI Good), the reading in the band's middle: its design look; no sensor reading: the band's midpoint
+    await reads({ AQI: 40, pm25: 5 });
+    await drive(page, 60);
+    out.below = { ...await hazeNow(), mean: await meanAlpha() };
+    out.points = {};
+    for (const [aqi, pm] of [[55, 9.5], [68, 20], [100, 35], [140, 50], [160, 60], [175, 100], [200, 125], [250, 175], [320, 250], [400, 300]]) {
+      out.points[pm] = { ...await settled({ AQI: aqi, pm25: pm }, pm), mean: await meanAlpha() };
+    }
+    // (the same band, more PM2.5: more opaque, as the curve says; the pattern the same)
+    out.sameBand = [];
+    for (const [aqi, pm] of [[160, 60], [175, 100]]) out.sameBand.push({ ...await settled({ AQI: aqi, pm25: pm }, pm), mean: await meanAlpha() });
+    // (across a band's edge: the pattern changes, the opacity does not jump)
+    out.edge = [];
+    for (const [aqi, pm] of [[99, 35.3], [101, 35.5]]) out.edge.push({ ...await settled({ AQI: aqi, pm25: pm }, pm), mean: await meanAlpha() });
+    // (no PM2.5 reading: the band's midpoint's opacity, its design look)
+    out.none = { ...await settled({ AQI: 160 }, 90.4), mean: await meanAlpha() };
+    // (no grid in its dither: the least of its peak ratio over several pans; the pan puts a fine grid of its own, the canvas's, in and out of phase)
+    out.grids = [];
+    for (let i = 0; i < 6; i++) { out.grids.push((await gridPeak(page)).ratio); await drive(page, 300); }
+    out.cost = await frameCost(page);
+    out.errors = errors;
+    await context.close();
+  },
+  async uturn(browser, url, out) {
+    const p = await weatherPage(browser, url, { query: "?fx=wind", driven: true, context: { viewport: { width: 640, height: 480 } } });
+    await drive(p.page, 60);
+    const size = await p.page.evaluate(() => Sky.state().size);
+    const [W, H] = size;
+    out.size = size;
+    // runs `turns` flips (each to the other way, `frames` frames after a flip), recording what each frame shows
+    const run = (spec, turns, frames, watch) => p.page.evaluate(([spec, turns, frames, watch, W, H]) => {
+      Sky.setWind(-1);
+      Sky.advance(200);   // (any turn settled: leftward)
+      const lab = {
+        still: spec.still, eddy: spec.eddy && { x: spec.eddy.x * W, y: spec.eddy.y * H, r: spec.eddy.r, spin: spec.eddy.spin },
+        leaf: spec.leaf && { x: spec.leaf.x * W, y: spec.leaf.y * H, layer: spec.leaf.layer, pinned: spec.leaf.pinned },
+      };
+      Sky.lab(lab);
+      const frames_ = [];
+      let way = -1;
+      for (let turn = 0; turn < turns; turn++) {
+        way = -way;
+        Sky.setWind(way);
+        const log = [];
+        for (let i = 0; i < frames; i++) {
+          Sky.advance(1);
+          const s = Sky.state(), l = s.wind.leafStates[0];
+          const rec = { f: s.windFactor, side: s.windDir, veer: s.windVeerAngle, veerSide: s.windVeerSide, leaf: l && { ...l } };
+          for (const [name, x, y] of watch) { const a = Sky.air(x * W, y * H, 0); rec[name] = { eddy: a.eddy, curl: a.curl, strength: a.strength }; }
+          log.push(rec);
+        }
+        frames_.push(log);
+      }
+      Sky.lab(null);
+      return frames_;
+    }, [spec, turns, frames, watch, W, H]);
+    const norm = (v) => Math.hypot(v[0], v[1]);
+    // 1. the eddy's swirl (turbulence off): at points round the eye, through the flip: the same sense, the same strength, the same velocity
+    const swirl = await run({ still: true, eddy: { x: 0.5, y: 0.5, r: 36, spin: 180 } }, 2, 330,
+                            [["east", 0.5 + 36 / W, 0.5], ["north", 0.5, 0.5 - 36 / H], ["eye", 0.5, 0.5]]);
+    const all = swirl.flat();
+    const first = all[0];
+    out.swirl = {};
+    for (const name of ["east", "north"]) {
+      const v0 = norm(first[name].eddy);
+      out.swirl[name] = { curls: [Math.min(...all.map((r) => Math.sign(r[name].curl))), Math.max(...all.map((r) => Math.sign(r[name].curl)))],
+                          ratio: [Math.min(...all.map((r) => norm(r[name].eddy) / v0)), Math.max(...all.map((r) => norm(r[name].eddy) / v0))],
+                          drift: Math.max(...all.map((r) => Math.hypot(r[name].eddy[0] - first[name].eddy[0], r[name].eddy[1] - first[name].eddy[1]))) / v0, v0 };
+    }
+    // (the eddy's sense of turning: the velocity east of the eye going down or up, north of it left or right, and the curl at the eye)
+    out.swirl.sense = { east: [Math.min(...all.map((r) => Math.sign(r.east.eddy[1]))), Math.max(...all.map((r) => Math.sign(r.east.eddy[1])))],
+                        north: [Math.min(...all.map((r) => Math.sign(r.north.eddy[0]))), Math.max(...all.map((r) => Math.sign(r.north.eddy[0])))],
+                        eye: [Math.min(...all.map((r) => Math.sign(r.eye.curl))), Math.max(...all.map((r) => Math.sign(r.eye.curl)))],
+                        eyeRatio: [Math.min(...all.map((r) => r.eye.curl / first.eye.curl)), Math.max(...all.map((r) => r.eye.curl / first.eye.curl))] };
+    out.swirl.sides = [...new Set(all.map((r) => r.side))];
+    out.swirl.factors = [Math.min(...all.map((r) => r.f)), Math.max(...all.map((r) => r.f))];
+    // (and with the turbulence on, at the eye: the eddy still turns the way it turned, as the air's own turbulence is the lesser)
+    const rough = await run({ eddy: { x: 0.5, y: 0.5, r: 36, spin: 180 } }, 2, 330, [["eye", 0.5, 0.5]]);
+    out.swirl.rough = [Math.min(...rough.flat().map((r) => Math.sign(r.eye.curl))), Math.max(...rough.flat().map((r) => Math.sign(r.eye.curl)))];
+    // 2. a leaf in the eddy, over four turns (left to right and back, twice): its mean wind's heading and speed, the path of the mean, up and down
+    const leaf = await run({ still: true, eddy: { x: 0.5, y: 0.5, r: 36, spin: 180 }, leaf: { x: 0.5 + 30 / W, y: 0.5, layer: 0, pinned: true } }, 3, 330, []);
+    const turned = leaf.map((log) => {
+      const dt = 1 / 30, mean = log.map((r) => r.leaf.mean), speed = mean.map(norm);
+      const heading = mean.map((m) => Math.atan2(-m[1], m[0]));
+      let total = 0, signed = 0;
+      for (let i = 1; i < heading.length; i++) { let d = heading[i] - heading[i - 1]; d = Math.atan2(Math.sin(d), Math.cos(d)); total += Math.abs(d); signed += d; }
+      let y = 0, x = 0, upMost = 0;   // (the mean's own path: screen down positive)
+      for (const m of mean) { x += m[0] * dt; y += m[1] * dt; upMost = Math.min(upMost, y); }
+      return { veerSide: log[log.length - 1].veerSide, speeds: [Math.min(...speed), speed[0], Math.max(...speed)], total, signed,
+               pathY: [upMost, y, Math.max(...log.map((r, i) => 0))], eddy: [Math.min(...log.map((r) => r.leaf.eddy)), Math.max(...log.map((r) => r.leaf.eddy))],
+               headings: [heading[0], heading[heading.length - 1]], path: log.map((r) => [r.leaf.x, r.leaf.y]), meanXs: [mean[0][0], mean[mean.length - 1][0]],
+               sides: [...new Set(log.map((r) => r.side))] };
+    });
+    out.leaf = turned;
+    // 3. a leaf outside any eddy, going straight: its mean wind reverses along its line, through calm
+    const straight = await run({ still: true, leaf: { x: 0.5, y: 0.5, layer: 1, pinned: true } }, 2, 330, []);
+    out.straight = straight.map((log) => {
+      const mean = log.map((r) => r.leaf.mean);
+      return { eddy: Math.max(...log.map((r) => r.leaf.eddy)), ys: Math.max(...mean.map((m) => Math.abs(m[1]))), xs: [mean[0][0], Math.min(...mean.map((m) => Math.abs(m[0]))), mean[mean.length - 1][0]],
+               monotonic: mean.every((m, i) => i === 0 || (mean[0][0] < 0 ? m[0] >= mean[i - 1][0] - 1e-9 : m[0] <= mean[i - 1][0] + 1e-9)) };
+    });
+    // a free straight leaf's path, for the picture
+    const free = await run({ still: true, leaf: { x: 0.8, y: 0.5, layer: 1 } }, 2, 330, []);
+    out.freePaths = free.map((log) => log.map((r) => [r.leaf.x, r.leaf.y]));
+    // 4. a leaf in a weak eddy (pinned where its strength is about a half): its mean wind half way between the straight and the veer
+    const half = await p.page.evaluate(([W, H]) => {
+      Sky.setWind(-1); Sky.advance(200);
+      Sky.lab({ still: true, eddy: { x: 0.5 * W, y: 0.5 * H, r: 36, spin: 180 } });
+      let best = null;
+      for (let d = 30; d < 160; d += 1) {
+        const a = Sky.air(0.5 * W + d, 0.5 * H, 0);
+        if (!best || Math.abs(a.strength - 0.5) < Math.abs(best.strength - 0.5)) best = { d, strength: a.strength };
+      }
+      Sky.lab(null);
+      return best;
+    }, [W, H]);
+    out.half = half;
+    const blend = await run({ still: true, eddy: { x: 0.5, y: 0.5, r: 36, spin: 180 }, leaf: { x: 0.5 + half.d / W, y: 0.5, layer: 0, pinned: true } }, 1, 330, []);
+    out.blend = blend[0].map((r) => ({ w: r.leaf.eddy, f: r.f, mean: r.leaf.mean, straight: r.leaf.straight, veer: r.leaf.veer }));
+    await p.context.close();
+    // 5. the paths: on a wider window, a leaf in a drifting eddy through a turn (the first: up; and the second: down) and a leaf in none
+    // (two turns), each frame's place, the eddy's too (for a picture of them)
+    const q = await weatherPage(browser, url, { query: "?fx=wind", driven: true, context: { viewport: { width: 1400, height: 720 } } });
+    await drive(q.page, 60);
+    out.paths = await q.page.evaluate(() => {
+      const [W, H] = Sky.state().size, r = { size: [W, H], turns: [], straight: [] };
+      const settle = (way) => { Sky.setWind(way); Sky.advance(300); };
+      const record = (frames) => {
+        const log = [];
+        for (let i = 0; i < frames; i++) {
+          Sky.advance(1);
+          const s = Sky.state(), l = s.wind.leafStates[0], e = s.wind.eddyStates[0];
+          log.push({ x: l.x, y: l.y, eddy: e && [e.x, e.y], f: s.windFactor, veer: s.windVeerAngle, side: s.windVeerSide });
+        }
+        return log;
+      };
+      Sky.setWind(-1); Sky.advance(300);
+      for (const way of [1, -1, 1]) {   // (the eddy drifting the way the wind was blowing, its leaf in the ring on its upwind side)
+        const from = way > 0 ? 0.85 : 0.15;
+        Sky.lab({ eddy: { x: from * W, y: 0.5 * H, r: 36, spin: 180, drift: true, u: 45 }, leaf: { x: from * W + (way > 0 ? 30 : -30), y: 0.5 * H, layer: 0 }, still: true });
+        Sky.advance(20);
+        Sky.setWind(way);
+        r.turns.push(record(270));
+        Sky.lab(null);
+        settle(way);
+      }
+      for (const way of [-1, 1]) {   // (it ended rightward)
+        Sky.lab({ leaf: { x: 0.5 * W, y: 0.5 * H, layer: 1 }, still: true });
+        Sky.setWind(way);
+        r.straight.push(record(240));
+        Sky.lab(null);
+        settle(way);
+      }
+      return r;
+    });
+    await q.context.close();
+    out.errors = [...p.errors, ...q.errors];
+  },
 };
 
 const PARTED = { "--arrange": arrangeMode, "--touch": touchMode, "--zoom": zoomMode, "--zoom-touch": zoomTouchMode };
@@ -3587,6 +5219,7 @@ async function weatherMode(browser, url, part) {
   try {
     if (second === "--live") await live(browser, url);
     else if (second === "--arrive") await arrive(browser, url, third);
+    else if (second === "--arrows") await arrowsMode(browser, url, third);
     else if (PARTED[second]) {   // (PART, or several joined by "+": side by side, each its own page, a report each, in a list)
       const reports = await Promise.all(third.split("+").map((part) => PARTED[second](browser, url, part)));
       process.stdout.write(JSON.stringify(third.includes("+") ? reports : reports[0]) + "\n");

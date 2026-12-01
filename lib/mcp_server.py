@@ -10,7 +10,7 @@ token check.
     also carries its `reply` as a second text block for the person (`audience: ["user"]`) and result `_meta` {"ecobot/complete": true}.
   - **Chart images** (3.7, lib/chart_images.py), for a connection whose MCP URL asks (`/mcp?charts=png`) or a call whose `_meta` does
     (`chart_image`: "png", or "none" against the connection's): the text block's charts are each {title, period} with a `chart_note` that
-    fits an attached image, followed by one ImageContent (image/png) per chart in order, drawn as the bot draws them (lib/charts,
+    fits an attached image, followed by one ImageContent (image/png) per chart in order, drawn by the service's own renderer (lib/charts,
     off the event loop) from every point (`chart_points` "drawn" unless the call says); the full chart JSON, with drawn_by, is in
     result `_meta` "ecobot/charts" and the theme in "ecobot/chart_dark" (DARKMODE, or the call's `chart_dark`). Pillow is imported at
     the first image: without it the answer is the JSON as without images, with `chart_image_note` saying so.
@@ -20,9 +20,9 @@ token check.
     `chart_note` asking the model to put each `markdown` in its reply, followed by one ResourceLink per chart (no bytes); result
     `_meta` as with images. A complete answer's reply carries the markdown images too. The URL is MCP_CHART_BASE_URL's, else the
     MCP request's own (X-Forwarded-Proto and X-Forwarded-Host when there) with /charts.
-  - **Resources** (3.4): RESOURCES, and the alerts with `since` and `expired` (the ALERTS_TEMPLATE). Each is JSON. The live ones are
+  - **Resources** (3.4): RESOURCES. Each is JSON. The live ones are
     published as ResourceUpdated when they change (`publish_changes`, every PUBLISH_SECONDS, from what the sources keep: no request is
-    made for it; a reading asked for again and unchanged is not sent), the alerts on each new event (`watch_alerts`, lib/alert_log.py
+    made for it; a reading asked for again and unchanged is not sent), the feed on each new alert (`watch_alerts`, lib/alert_log.py
     `wait`), the station when the catalogue gains a reading.
     ecobot://status is the Status picture (lib/status.py): its readings as a JSON text content, then the PNG as a blob (image/png),
     Pillow imported at the first read.
@@ -44,7 +44,7 @@ import os
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import mcp_types as types
 from mcp.server.auth.settings import AuthSettings
@@ -56,8 +56,10 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from . import chart_images, theme
+from .alerts.kinds import available_kinds
 from .config import ROOT
-from .mcp_http import CHART_PATH, RequestLog, TokenCheck, alerts_read, host_settings
+from .feed import feed_read
+from .mcp_http import CHART_PATH, RequestLog, TokenCheck, host_settings
 from .service import Service
 from .service.about import AboutTool, alerts as alert_kinds
 from .service.common import AS_DRAWN, charts_as_titles, iso
@@ -80,10 +82,9 @@ JSON = "application/json"
 
 # ---------- resources (3.4) ----------
 STATION_URI, WEATHER_URI, AIR_URI = "ecobot://station", "ecobot://now/weather", "ecobot://now/air"
-ALERTS_URI, FORECAST_URI, POLLEN_URI = "ecobot://alerts", "ecobot://forecast", "ecobot://pollen"
+FORECAST_URI, POLLEN_URI = "ecobot://forecast", "ecobot://pollen"
 HEALTH_URI, SCHEMA_URI = "ecobot://health", "ecobot://schema/chart"
-STATUS_URI = "ecobot://status"
-ALERTS_TEMPLATE = "ecobot://alerts{?since,expired}"
+STATUS_URI, FEED_URI = "ecobot://status", "ecobot://feed"
 RESOURCES = {   # uri: (name, title, description, the source it needs: None for always)
     STATION_URI: ("station", "The station", "Its name, time zone, location and when it was set up; the sensors with their readings (name, "
                   "label, unit) and the words people use for them; each source's mode and how far back its history goes; the alert "
@@ -94,33 +95,33 @@ RESOURCES = {   # uri: (name, title, description, the source it needs: None for 
     AIR_URI: ("now/air", "The air now", "The air sensor's latest reading, with each reading's rating, PM2.5's and PM10's US AQI and band (the US AQI is the higher): {as_of, "
               "sensors: {air: {reading: {value, unit, text, [rating], [aqi_us, band]}}}, lines, heading}. Pushed on each new reading.",
               "air"),
-    ALERTS_URI: ("alerts", "Alerts", "The alerts the service has decided, newest last, kept 30 days: {alerts: [{id, kind, time, expires, "
-                 "title, text, data, [link], [chart]}], last_id, identity}; only those not yet expired (the template: since an id, and "
-                 "expired=true for all). Pushed on each new alert.", None),
+    FEED_URI: ("feed", "Alerts as a feed", "The alerts not yet expired, for signalbot's feeds (lib/feed.py): {identity, kinds: [{kind, "
+               "label, words}] (those the sources here send), items: [{id, kind, time, expires, text, [link], [chart: {tool, arguments, "
+               "[arg, values]}]}]}. Pushed on each new alert.", None),
     FORECAST_URI: ("forecast", "The forecast", "The forecast days, structured: {place, fetched_at, days: [{date, min_c, max_c, "
-                   "rain_chance_pct, rain_1mm_pct, summary, text}]}. Pushed on each new forecast.", "forecast"),
+                   "rain_chance_pct, rain_1mm_pct, rain_mm, rain_mm_lo, rain_mm_hi, rain_mm_floor, summary, text}]}. Pushed on each new forecast.", "forecast"),
     POLLEN_URI: ("pollen", "Pollen and thunderstorm asthma", "Grass pollen and thunderstorm asthma levels: {in_season, fetched_at, "
                  "grass: {level, emoji, date}, asthma: {level, emoji, updated}, lines}. Pushed on each new page.", "pollen"),
     STATUS_URI: ("status", "Status", "The report in words and the weather station's temperature, humidity and rain gauges in a row, as a "
-                 "picture (image/png, a blob), with JSON text first: {report (the readings now, today's forecast and the pollen, each "
+                 "picture (image/png, a blob), with JSON text first: {report (the readings now, 3 days' forecast and the pollen, each "
                  "section a heading then its lines: to send as it is), gauges: [{title, value, unit, rows: {Daily, Monthly, "
                  "Yearly: {Max, Min} or {Max, Total}}}], lines}; the picture shows the readings now, the text their highs and lows too. "
                  "Without the picture (no Pillow here) the text has `image_note`. Not pushed.", "eco"),
     HEALTH_URI: ("health", "Health", "Each loop's last success and failure, the archive's progress, the readings file's size and the "
                  "alert log's newest id. Not pushed.", None),
-    SCHEMA_URI: ("schema/chart", "Chart JSON Schema", "The JSON Schema of the charts in the tools' results and the alerts "
+    SCHEMA_URI: ("schema/chart", "Chart JSON Schema", "The JSON Schema of the charts in the tools' results and the feed's charts "
                  "(schemas/chart.json, versioned). Not pushed.", None),
 }
-PUSHED = (WEATHER_URI, AIR_URI, FORECAST_URI, POLLEN_URI)   # compared every PUBLISH_SECONDS (the alerts and the station have their own)
+PUSHED = (WEATHER_URI, AIR_URI, FORECAST_URI, POLLEN_URI)   # compared every PUBLISH_SECONDS (the feed and the station have their own)
 
 # ---------- prompts (3.5) ----------
 PERIOD = types.PromptArgument(name="period", description="The period in your own words (\"this week\", \"last 3 months\", \"yesterday\")",
                               required=False)
 PROMPTS = {   # name: (description, arguments, the question: a format string over the arguments, with their defaults). A name is also a
-              # chat command (Telegram's: lowercase, digits and _, at most 32), so none takes a bot command's name (lib/templates.COMMANDS)
+              # chat command (lowercase, digits and _, at most 32)
     "now": ("The weather and the air now.", [], "How is it outside now?"),
-    "report": ("A report: the readings now, today's forecast and the pollen.", [],
-               "Give me a report: the readings now, today's forecast and the pollen."),
+    "report": ("A report: the readings now, 3 days' forecast and the pollen.", [],
+               "Give me a report: the readings now, 3 days' forecast and the pollen."),
     "will_it_rain": ("Will it rain in the next few hours: the station's read and the forecast.", [], "Will it rain in the next few hours?"),
     "weather_chart": ("Every reading of the weather station over a period, a panel each.", [PERIOD],
                 "Chart every weather reading, a panel each, over {period}."),
@@ -172,7 +173,9 @@ def tool_result(text: str, images: list[bytes] | None = None, dark: bool | None 
     chart): the charts in the text as {title, period} and chart_note IMAGE_NOTE, an ImageContent per chart after it, and result _meta
     {CHARTS_META: the full charts, DARK_META: dark}. With `links` (a picture's URL per chart) instead: the charts in the text as
     {title, period, url, markdown} and chart_note LINK_NOTE, a ResourceLink per chart after it, the same result _meta, and a complete
-    answer's reply with the markdown images after its words. `note`: why images asked for aren't there (`chart_image_note`)."""
+    answer's reply with the markdown images after its words. With either, an answer that isn't complete has its `caption` (or `text`) as a
+    last block for the person (audience user), for a client that sends results to a chat without a model (signalbot's direct commands).
+    `note`: why images asked for aren't there (`chart_image_note`)."""
     data = _loads(text)
     content: list = []
     meta = {}
@@ -197,6 +200,9 @@ def tool_result(text: str, images: list[bytes] | None = None, dark: bool | None 
     if isinstance(data, dict) and data.get("complete") is True and isinstance(data.get("reply"), str) and "error" not in data:
         content.append(types.TextContent(text=reply, annotations=types.Annotations(audience=["user"])))
         meta[COMPLETE] = True
+    elif meta and isinstance(data, dict) and isinstance(words := data.get("caption") or data.get("text"), str) and words.strip():
+        # Pictures or links made, for a chat: the caption for the person, as a client that sends results without a model shows it
+        content.append(types.TextContent(text=words, annotations=types.Annotations(audience=["user"])))
     return types.CallToolResult(content=content, is_error=isinstance(data, dict) and "error" in data, _meta=meta or None)
 
 
@@ -262,7 +268,7 @@ class EcobotServer:
         render = chart_images.renderer()   # (Pillow imported now, at the first image asked for)
         if render is None:
             return tool_result(await tool.call(params.arguments or {}, meta), note=chart_images.UNAVAILABLE_NOTE)
-        text = await tool.call(params.arguments or {}, {"chart_points": AS_DRAWN, **meta})   # (the picture from every point, as the bot's)
+        text = await tool.call(params.arguments or {}, {"chart_points": AS_DRAWN, **meta})   # (the picture from every point)
         if not (charts := charts_of(_loads(text))):
             return tool_result(text)
         dark = chart_images.asked_dark(meta)
@@ -270,7 +276,7 @@ class EcobotServer:
         try:
             pngs = await asyncio.to_thread(lambda: [chart_images.render(c, self.ctx.zone, dark)[0] for c in charts])
         except Exception as e:
-            log.error("MCP: %s's chart couldn't be drawn: %s: %s", params.name, type(e).__name__, e)
+            log.error("MCP: %s's chart couldn't be drawn: %s: %s", params.name, type(e).__name__, e, exc_info=True)
             return tool_result(await tool.call(params.arguments or {}, meta), note=chart_images.NOT_DRAWN_NOTE)   # (as if off)
         if mode == chart_images.LINK:
             base = self.chart_url_base(getattr(ctx, "request", None))
@@ -317,15 +323,10 @@ class EcobotServer:
     async def _list_resources(self, ctx, params) -> types.ListResourcesResult:
         return types.ListResourcesResult(resources=[
             types.Resource(uri=uri, name=name, title=title, description=what, mime_type=chart_images.PNG if uri == STATUS_URI else JSON)
-            for uri, (name, title, what, need) in RESOURCES.items() if self._there(need) and (uri != ALERTS_URI or self.alert_log)])
+            for uri, (name, title, what, need) in RESOURCES.items() if self._there(need) and (uri != FEED_URI or self.alert_log)])
 
     async def _list_templates(self, ctx, params) -> types.ListResourceTemplatesResult:
-        if self.alert_log is None:
-            return types.ListResourceTemplatesResult(resource_templates=[])
-        return types.ListResourceTemplatesResult(resource_templates=[types.ResourceTemplate(
-            uri_template=ALERTS_TEMPLATE, name="alerts since", title="Alerts since an id",
-            description="The alerts after the id `since` (a client's last handled), only those not yet expired unless `expired=true`.",
-            mime_type=JSON)])
+        return types.ListResourceTemplatesResult(resource_templates=[])
 
     async def _read_resource(self, ctx, params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
         uri = str(params.uri)
@@ -334,6 +335,8 @@ class EcobotServer:
             contents = [types.TextResourceContents(uri=uri, mime_type=JSON, text=_json(data))]
             if png is not None:
                 contents.append(types.BlobResourceContents(uri=uri, mime_type=chart_images.PNG, blob=base64.b64encode(png).decode("ascii")))
+            if isinstance(data.get("report"), str) and data["report"].strip():   # (the words alone, for a client that shows text as it is)
+                contents.append(types.TextResourceContents(uri=uri, mime_type="text/plain", text=data["report"]))
             return types.ReadResourceResult(contents=contents)
         return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mime_type=JSON, text=_json(await self.read(uri)))])
 
@@ -341,21 +344,16 @@ class EcobotServer:
         """A resource's content (a dict, sent as JSON). Raises MCPError (RESOURCE_NOT_FOUND) for one there is none of."""
         parts = urlsplit(uri)
         key = f"{parts.scheme}://{parts.netloc}{parts.path}"
-        query = parse_qs(parts.query)
-        if key == ALERTS_URI and self.alert_log is not None:
-            return self.alerts(query)
+        if key == FEED_URI and self.alert_log is not None and not parts.query:
+            return feed_read(self.alert_log, available_kinds(AboutTool(self.ctx).sources))
         entry = RESOURCES.get(key)
-        if entry is None or parts.query or key == ALERTS_URI or not self._there(entry[3]):
+        if entry is None or parts.query or key == FEED_URI or not self._there(entry[3]):
             raise MCPError(RESOURCE_NOT_FOUND, f"No resource {uri!r}: there are "
-                                               f"{', '.join(u for u, e in RESOURCES.items() if self._there(e[3]))}, and {ALERTS_TEMPLATE}.")
+                                               f"{', '.join(u for u, e in RESOURCES.items() if self._there(e[3]))}.")
         if key == STATUS_URI:
             return (await self.status())[0]
         return await {STATION_URI: self.station, WEATHER_URI: lambda: self.now(STATION), AIR_URI: lambda: self.now(AIR_DEVICE),
                       FORECAST_URI: self.forecast, POLLEN_URI: self.pollen, HEALTH_URI: self.health, SCHEMA_URI: self.schema}[key]()
-
-    def alerts(self, query: dict | None = None) -> dict:
-        """{alerts, last_id, identity}: the alerts after `since` (0), only the unexpired unless `expired` is true."""
-        return alerts_read(self.alert_log, query)
 
     async def station(self) -> dict:
         """ecobot://station: what the station is and has (3.4)."""
@@ -400,10 +398,10 @@ class EcobotServer:
         return out
 
     async def forecast(self) -> dict:
-        from .forecast.source import describe_day
+        from .forecast.source import describe_day, floor_mm
         f = self.ctx.forecast
         return {"place": f.place, "fetched_at": iso(f.fetched_at, self.ctx.zone) if f.fetched_at else None,
-                "days": [{**d, "text": describe_day(d)} for d in (f.days or [])]}
+                "days": [{**d, "rain_mm_floor": floor_mm(d), "text": describe_day(d)} for d in (f.days or [])]}
 
     async def pollen(self) -> dict:
         p = self.ctx.pollen
@@ -468,14 +466,14 @@ class EcobotServer:
         return changed
 
     async def watch_alerts(self):
-        """Publish the alerts' URI on each new alert, until cancelled."""
+        """Publish the feed's URI on each new alert, until cancelled."""
         if self.alert_log is None:
             return
         last = self.alert_log.last_id()
         while True:
             await self.alert_log.wait(last)
             last = self.alert_log.last_id()
-            await self.bus.publish(ResourceUpdated(ALERTS_URI))
+            await self.bus.publish(ResourceUpdated(FEED_URI))
 
     async def run(self, publish_every: float = PUBLISH_SECONDS, catalogue_every: float = CATALOGUE_SECONDS):
         """The publishing, until cancelled: the alerts as they come, the live resources every `publish_every` s, the catalogue every
@@ -524,5 +522,5 @@ def http_app(server: EcobotServer, *, tokens=(), allowed_hosts=("127.0.0.1", "lo
     return app
 
 
-__all__ = ["ALERTS_TEMPLATE", "ALERTS_URI", "COMPLETE", "EcobotServer", "PROMPTS", "RESOURCES", "TokenCheck", "charts_of", "connection_query",
+__all__ = ["COMPLETE", "EcobotServer", "PROMPTS", "RESOURCES", "TokenCheck", "charts_of", "connection_query",
            "host_settings", "http_app", "prompt", "request_base", "tool_entry", "tool_result"]

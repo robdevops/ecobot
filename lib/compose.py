@@ -3,7 +3,7 @@ engines of lib/service's summary, relate and scan).
 
 A call names what to plot (`plot_chart`: up to four panels, each a series and a style); this module loads the data
 from the caches, puts it on one time axis and hands the chart to the renderer. The model never supplies numbers or
-drawing code, so a chart the bot has never drawn before is still made from checked data. Only the cached readings are
+drawing code, so a chart ecobot-mcp has never drawn before is still made from checked data. Only the cached readings are
 used for the weather station (nothing is fetched); AirGradient fills any missing days first, as its own tool does."""
 
 import asyncio
@@ -85,7 +85,7 @@ class Composer:
         out = {}
         for metric in metrics:
             slots: dict[int, list[float]] = {}
-            extremes: dict[int, list[float]] = {}   # the readings, and the lowest and highest the bot saw within a bucket it recorded
+            extremes: dict[int, list[float]] = {}   # the readings, and the lowest and highest ecobot-mcp saw within a bucket it recorded
             for r in rows:
                 if metric in r:
                     slot = r["ts"] // SLOT * SLOT
@@ -95,7 +95,7 @@ class Composer:
                            {t: max(v) for t, v in extremes.items()})
         notes = {}
         if skipped:
-            notes["missing"] = f"{len(skipped)} older day(s) aren't in the bot's cache yet and were left out"
+            notes["missing"] = f"{len(skipped)} older day(s) aren't in ecobot-mcp's cache yet and were left out"
         if hourly:
             notes["resolution"] = f"{hourly} day(s) only exist as hourly averages"
         return out, notes
@@ -161,7 +161,7 @@ class Composer:
         first, last = period
         series, notes = await self.air_series([metric], first, last)
         air_panel, _ = await self._panel(metric, "line", first, last, series[metric])
-        rain = rain_slots(await self.weather("rainfall", "daily", first, last))
+        rain = rain_slots(await self.weather("rainfall", "daily", first, last), self.tz)
         result = analyse_air(series[metric][0], rain, RATINGS[metric], self.tz, LABELS[metric])
         out = {"period": f"{first} to {last}", "metric": f"{LABELS[metric]} ({CHART_UNITS[metric]})",
                "resolution": "30-minute slots (air readings averaged, rain from the weather station's cache)",
@@ -195,7 +195,7 @@ class Composer:
         if "pressure" in weather:  # falling pressure often comes with stagnant or changing air
             weather["pressure_change"] = {t: v - weather["pressure"][t - 6 * SLOT] for t, v in weather["pressure"].items()
                                           if t - 6 * SLOT in weather["pressure"]}
-        rain = rain_slots(await self.weather("rainfall", "daily", first, last))
+        rain = rain_slots(await self.weather("rainfall", "daily", first, last), self.tz)
         if rain:
             weather["rain"] = rain
         direction, speed = await self.weather("wind", "wind_direction", first, last), weather.get("wind_speed")
@@ -225,7 +225,7 @@ class Composer:
         if name in WEATHER:
             reading = WEATHER[name]
             if name == "rain":
-                bars = rain_bars(rain_slots(await self.weather(reading.group, reading.field, first, last)), self.tz, first, last)
+                bars = rain_bars(rain_slots(await self.weather(reading.group, reading.field, first, last), self.tz), self.tz, first, last)
                 return (panel_for("rain", bars=bars) if bars.x else None,
                         {"series": name, "total_mm": round(sum(bars.y), 1), "wet_bars": len(bars.y)})
             values, lows, highs = await self.eco.storage.read(reading_slots, self.eco.mac, name, *self._span(first, last))

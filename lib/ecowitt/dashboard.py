@@ -2,10 +2,10 @@
 reading as it is now with its highest and lowest today, this month and this year (figures()).
 
 Now is the live reading. The extremes are the day rows' (days.day_values_on: exact days from the 5- or 30-minute readings where they hold
-the day, else the daily buckets; today from what there is so far), which take in the bands the bot and Home Assistant saw between the
+the day, else the daily buckets; today from what there is so far), which take in the bands ecobot-mcp and Home Assistant saw between the
 5-minute readings, with the live reading counted in, so the day's figures are never behind the gauge.
 
-The service's `current` with `context` gives these figures (lib/service/current.py context_of); the bot lays its sheet of gauges out
+The service's `current` with `context` gives these figures (lib/service/current.py context_of); ecobot-mcp lays its sheet of gauges out
 from that result (lib/gauge_sheet.py), with GAUGES' scales and colours.
 """
 
@@ -18,7 +18,12 @@ WATER = ("#DFFBFF", "#B2EEFA", "#80E5FA", "#4FB3D6", "#2C7592")
 PRESSURE = ("#C5CAFA", "#A5ABF7", "#8087F5", "#5C5CF0", "#3F2FD0")
 WIND = ("#E8E8E8", "#C8CDD2", "#A2ABB4", "#7C8790", "#56626C")
 SUN = ("#FBE79A", "#F5D45A", "#F2A53C", "#D27A2A", "#A9501F")
-UV = ("#A9E34B", "#F7E04A", "#F4A93B", "#E8562A", "#9A1F5A", "#7A2CF0")
+# The UV dial, 0-12 in twelve equal slices of 1 UV (the page draws one arc slice for each colour), cut to the WHO's categories: Low 0-2
+# green (3 slices), Moderate 3-5 yellow (3), High 6-7 orange (2), Very high 8-10 red (3), Extreme 11+ violet (1; the dial stops at 12)
+# in the official swatches (US EPA / AirNow UV index scale): Low #299501, Moderate #F7E401, High #F95901, Very High #D90011, Extreme #6C49C9
+_UV_GREEN, _UV_YELLOW, _UV_ORANGE, _UV_RED, _UV_VIOLET = "#299501", "#F7E401", "#F95901", "#D90011", "#6C49C9"
+UV_SCALE = (("Low", 0, _UV_GREEN), ("Moderate", 3, _UV_YELLOW), ("High", 6, _UV_ORANGE), ("Very high", 8, _UV_RED), ("Extreme", 11, _UV_VIOLET))
+UV = (_UV_GREEN,) * 3 + (_UV_YELLOW,) * 3 + (_UV_ORANGE,) * 2 + (_UV_RED,) * 3 + (_UV_VIOLET,)
 DEGREES = (40, 30, 20, 10, 0)          # a thermometer's scale as it starts (THERMOMETER), before it widens to take in the reading
 GUST = ("wind", "wind_gust")            # the live gust: the Wind gauge's Gust column's, and its red hand's (today's highest gust)
 THERMOMETER = (0, 40, 10)               # a thermometer's scale: its ends and its step, in °C; widened a step at a time to the reading
@@ -65,7 +70,7 @@ GAUGES = (
     Gauge("Temperature", "°C", "thermometer", 0, 40, COLD_TO_HOT, DEGREES, ("outdoor", "temperature"), "temp_max", "temp_min"),
     Gauge("Humidity", "%", "dial", 0, 100, WATER, (0, 20, 40, 60, 80, 100), ("outdoor", "humidity"), "humidity_max", "humidity_min", 0),
     Gauge("Atmospheric pressure", "hPa", "dial", 950, 1050, PRESSURE, (950, 970, 990, 1010, 1030, 1050), ("pressure", "relative"),
-          "pressure_max", "pressure_min", 0),   # (whole hPa on the dashboard: "1026"; the bot's and the tools' figures keep the catalogue's)
+          "pressure_max", "pressure_min", 0),   # (whole hPa on the dashboard: "1026"; ecobot-mcp's and the tools' figures keep the catalogue's)
     Gauge("Dew point", "°C", "thermometer", 0, 40, COLD_TO_HOT, DEGREES, ("outdoor", "dew_point"), "dew_point_max", "dew_point_min"),
     Gauge("Feels like", "°C", "thermometer", 0, 40, COLD_TO_HOT, DEGREES, ("outdoor", "feels_like"), "feels_like_max", "feels_like_min"),
     Gauge("Wind", "km/h", "dial", 0, 100, WIND, (0, 20, 40, 60, 80, 100), ("wind", "wind_speed"), "wind_speed_max", None, 0,

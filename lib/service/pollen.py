@@ -2,7 +2,7 @@
 (lib/pollen, melbournepollen.com.au). No arguments.
 
 The answer is today's pollen_asthma's, in the service's shape: the same `lines` (Pollen.lines), each level with its emoji and its
-day in `grass` and `asthma`, `in_season`, `fetched_at`, `place` and `source`, and `text`, the bot's pollen section ("Pollen & asthma
+day in `grass` and `asthma`, `in_season`, `fetched_at`, `place` and `source`, and `text`, the pollen section ("Pollen & asthma
 (Melbourne, 6:00pm)" and a bullet per line, the old lib/report.py's report and lookup) written here so a client can send it as it is. Out of
 season (the forecasts run October to December) it answers as pollen_asthma does, with its error. Request `_meta` `fetch: false`
 answers from the page held, fetching nothing (the report's `cached`).
@@ -19,7 +19,7 @@ from .forecast import clock_of, section
 
 log = logging.getLogger(__name__)
 
-HEADING = "Pollen & asthma"   # the bot's heading for it (the old lib/report.py SECTIONS)
+HEADING = "Pollen & asthma"   # the heading for it (the old lib/report.py SECTIONS)
 NO_LEVELS = "No pollen levels are available right now."   # (pollen_asthma's own words)
 SOURCE = ("melbournepollen.com.au (grass pollen from pollen-trap data; asthma risk from the Victorian Department of Health and BOM, "
           "1 Oct - 31 Dec)")   # (pollen_asthma's)
@@ -30,7 +30,7 @@ DESCRIPTION = (
     "Melbourne's grass pollen level and the thunderstorm asthma risk for the station's district, each Low, Moderate, High or Extreme, "
     "from melbournepollen.com.au. For \"pollen today\", \"is it bad for hay fever\", \"thunderstorm asthma risk\": {}. Takes no "
     "arguments. The forecasts run only from October to December: out of season it says so, as an error. A report (\"report\", "
-    "\"status\", \"sitrep\") is current, forecast {\"period\": \"today\"} and pollen, called together.\n"
+    "\"status\", \"sitrep\") is current, forecast {\"period\": \"next 3 days\"} and pollen, called together.\n"
     "Not for: air quality, PM2.5 and the like (the air sensor: current, summary); the weather forecast (forecast).\n"
     "Result: `text`, the whole answer for the person, ready to send; `lines`, emoji included: copy them as they are; `grass` and "
     "`asthma`, each level with its emoji (grass with `day`, the day its forecast is for; asthma with `updated`, when the site last "

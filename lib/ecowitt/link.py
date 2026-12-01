@@ -27,7 +27,7 @@ DRIVERS = {"pressure": 1.0, "humidity": 5.0, "wind": 5.0}   # a reading (series)
 
 def reading_slots(r: Reader, mac: str, name: str, start: int, end: int) -> tuple[dict, dict, dict]:
     """(values, lows, highs) per 30-minute slot of a reading (series), as every chart of it shades them: the band is the row's (Ecowitt's
-    own lows and highs, widened by its 5-minute readings and the live readings the bot and Home Assistant saw). A reading shaded up to
+    own lows and highs, widened by its 5-minute readings and the live readings ecobot-mcp and Home Assistant saw). A reading shaded up to
     another field (wind) has its band reach that field's highest (the gusts)."""
     reading = WEATHER[name]
     group, field = reading.group, reading.field
@@ -72,7 +72,7 @@ def link(read, mac: str, tz: tzinfo, args: dict, now: datetime) -> tuple[dict, C
     group, field, unit = reading.group, reading.field, reading.unit
     lo, hi = day_bounds(first, tz)[0], day_bounds(last, tz, last_second=True)[1]
     driver, lows, highs, daily = read(link_on, mac, name, lo, hi)
-    rain = rain_slots(daily)
+    rain = rain_slots(daily, tz)
     out = {"period": f"{day_text(first)} - {day_text(last)}", "driver": f"{name} ({unit})",
            "resolution": "30-minute readings (not averaged to days)",
            "how_to_read": ("by_change_before groups each 30-minute slot by how the reading had changed over the previous 3 "

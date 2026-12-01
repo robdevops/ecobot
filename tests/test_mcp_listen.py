@@ -22,7 +22,7 @@ from lib import upstream
 from ecobot_mcp.__main__ import Uvicorn, server_config
 from lib.upstream import Upstream, http_transport
 from lib.alert_log import AlertLog
-from lib.mcp_server import ALERTS_URI, EcobotServer, http_app
+from lib.mcp_server import FEED_URI, EcobotServer, http_app
 from lib.service.context import Context
 
 TZ = ZoneInfo("Australia/Melbourne")
@@ -92,8 +92,8 @@ async def test_a_client_that_listens_hears_an_alert_and_after_a_lost_listen_list
     async def read_new(*_):
         """The client's delivery: the alerts after the last id it handled, each once."""
         after = handled[-1] if handled else 0
-        got = json.loads((await up.client.read_resource(f"{ALERTS_URI}?since={after}")).contents[0].text)
-        handled.extend(a["id"] for a in got["alerts"] if a["id"] > (handled[-1] if handled else 0))
+        got = json.loads((await up.client.read_resource(FEED_URI)).contents[0].text)
+        handled.extend(int(a["id"]) for a in got["items"] if int(a["id"]) > after)
 
     async def listening():
         connections.append(True)
@@ -162,11 +162,11 @@ async def test_the_service_runs_the_sources_and_answers_a_tool_call_through_the_
     from tests.fakes import air_transport, config, ecowitt_transport
     caplog.set_level("INFO")
     port = free_port()
-    cfg = config(tmp_path, telegram_token="", auth_tokens=("pr0xy",), mcp_bind=("127.0.0.1", port),
+    cfg = config(tmp_path, auth_tokens=("pr0xy",), mcp_bind=("127.0.0.1", port),
                  mcp_allowed_hosts=("weather.lan",))
     eco_t, _ = ecowitt_transport(history_days=10)
     air_t, _ = air_transport(oldest=datetime.now(timezone.utc) - timedelta(days=5))
-    monkeypatch.setattr(Config, "from_env", classmethod(lambda cls, bot=True: cfg))
+    monkeypatch.setattr(Config, "from_env", classmethod(lambda cls, program="mcp": cfg))
     for cls, transport in ((core.Ecowitt, eco_t), (core.AirGradient, air_t)):
         monkeypatch.setattr(cls, "__init__", lambda self, c, transport=None, orig=cls.__init__, t=transport, **kw: orig(self, c, t, **kw))
     monkeypatch.setattr(archive, "PACE_SECONDS", 0)
@@ -211,10 +211,10 @@ async def test_the_service_runs_the_sources_and_answers_a_tool_call_through_the_
     assert answered["current"]["sensors"]["outdoor"]["temperature"]["unit"]
     assert answered["stranger"] == 421 and answered["own name"] != 421
     assert "Ecowitt refresh" in answered["health"]["loops"] and answered["health"]["file"]["bytes"] > 0
-    assert "Alerts NOT running" not in log and "Telegram" not in log
+    assert "Alerts NOT running" not in log
 
 
-async def test_the_bot_s_warning_says_why_ecobot_mcp_refused_it(service, monkeypatch, caplog):
+async def test_a_clients_warning_says_why_ecobot_mcp_refused_it(service, monkeypatch, caplog):
     """The SDK reports every HTTP error as "Server returned an error response": the warning names the status and what to change."""
     monkeypatch.setattr(upstream, "BACKOFF", (0.1,))
     port = free_port()

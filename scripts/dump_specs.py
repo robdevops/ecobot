@@ -1,5 +1,5 @@
-"""Draw the charts the bot would draw, from the bot's file (ecobot.sqlite), and save each chart (the service's JSON, as drawn) and
-picture (PNG). The charts are the service's tools' (lib/service: summary, relate, scan), each asked as the model or the bot asks it.
+"""Draw the charts ecobot-mcp would draw, from ecobot-mcp's file (ecobot.sqlite), and save each chart (the service's JSON, as drawn) and
+picture (PNG). The charts are the service's tools' (lib/service: summary, relate, scan), each asked as the model or ecobot-mcp asks it.
 Strictly offline: no API keys, no network (any request raises), and your file is never touched (it is copied to a temporary folder
 first). A question the file cannot answer is reported as "not cached" and skipped.
 
@@ -115,7 +115,7 @@ async def main():
         storage = Storage(folder / FILE, tz)
         macs = sorted({s.device for s in storage.sensors.all() if s.kind != "air"})
         air_sensors = storage.sensors.all(kind="air")
-        cfg = Config(telegram_token="", openrouter_api_key="", openrouter_base_url="", openrouter_model="", tz=tz, ecowitt_api_key="offline",
+        cfg = Config(tz=tz, ecowitt_api_key="offline",
                      ecowitt_app_key="offline", airgradient_token="offline", airgradient_location=air_sensors[0].device if air_sensors else "offline",
                      airgradient_dashboard="", state_path=folder / "state.json", storage_path=folder / FILE)
         eco = air = None

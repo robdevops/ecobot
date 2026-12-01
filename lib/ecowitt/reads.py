@@ -5,7 +5,7 @@ the wind's readings for counting its direction and the rain counter for its bars
 and the composed charts: a reading per 30-minute slot, with its band.
 
 A reading is a lines.Sample (its value, its band where it has one, the seconds it covers), written as the station writes it (the
-catalogue's decimals: a 5-minute mean of the bot's live readings is drawn as the station would have sent it).
+catalogue's decimals: a 5-minute mean of ecobot-mcp's live readings is drawn as the station would have sent it).
 """
 
 import bisect
@@ -88,6 +88,26 @@ def directions_on(r: Reader, mac: str, start: int, end: int) -> list[int]:
     return counts
 
 
+def wind_readings_on(r: Reader, mac: str, start: int, end: int) -> list[tuple[int, float, float | None]]:
+    """The wind's readings from start to end, oldest first, [(epoch, degrees, km/h or None)]: its 5-minute readings and its minutes where
+    no 5-minute reading covers them (300 s either side, as directions_on), in one query; [] with none, or no wind sensor (the web
+    page's most common direction)."""
+    sensor = r.sensor(mac, "wind")
+    if sensor is None or sensor.kind != "wind":
+        return []
+    got = r.db.execute(f"SELECT res, ts, {q('wind_direction')}, {q('wind_speed')} FROM wind WHERE sensor = ? AND res IN ('1min', '5min') "
+                       f"AND ts BETWEEN ? AND ? AND {q('wind_direction')} IS NOT NULL ORDER BY ts", (sensor.id, start, end)).fetchall()
+    fives = [ts for res, ts, _, _ in got if res == "5min"]
+    out = []
+    for res, ts, degrees, speed in got:
+        if res == "1min":
+            i = bisect.bisect_left(fives, ts - 299)
+            if i < len(fives) and fives[i] < ts + 300:
+                continue
+        out.append((ts, float(degrees), None if speed is None else float(speed)))
+    return out
+
+
 def pressure_on(r: Reader, mac: str, start: int, end: int) -> list[tuple[int, float]]:
     """The relative pressure (hPa) from start to end, oldest first, [(epoch, hPa)]: its 5-minute readings and its minutes where no 5-minute
     reading covers them (300 s either side, as directions_on), in one query; [] with none, or no pressure sensor (the web page's pressure
@@ -107,6 +127,22 @@ def pressure_on(r: Reader, mac: str, start: int, end: int) -> list[tuple[int, fl
                 continue
         out.append((ts, float(value)))
     return out
+
+
+def rain_rates_on(r: Reader, mac: str, start: int, end: int) -> list[tuple[int, float]]:
+    """The station's rain rate (mm/h) from start to end, oldest first, [(epoch, mm/h)]: its 5-minute readings only, those of its rain
+    gauge, else its piezo gauge's where that is the one with any; [] with none (the web page's flood: a leaky bucket over the past
+    hours' rain)."""
+    for group in ("rainfall", "rainfall_piezo"):
+        sensor, place = r.sensor(mac, group), column_of(group, "rain_rate")
+        if sensor is None or sensor.kind not in KINDS or place is None:
+            continue
+        column = q(place[0])
+        got = r.db.execute(f"SELECT ts, {column} FROM {sensor.kind} WHERE sensor = ? AND res = '5min' AND ts BETWEEN ? AND ? "
+                           f"AND {column} IS NOT NULL ORDER BY ts", (sensor.id, start, end)).fetchall()
+        if got:
+            return [(ts, float(value)) for ts, value in got]
+    return []
 
 
 def newest_minute_on(r: Reader, mac: str) -> int | None:
@@ -130,7 +166,7 @@ def counts_on(r: Reader, mac: str, groups: list[str], start: int, end: int) -> d
 
 def slot_values_on(r: Reader, mac: str, group: str, field: str, res: str, start: int, end: int) -> tuple[dict, dict, dict]:
     """({epoch: value}, {epoch: lowest}, {epoch: highest}) of a reading's settled rows at this resolution (the band where the row has
-    one: Ecowitt's own lows and highs, or those its finer readings and the bot's and Home Assistant's live readings gave it)."""
+    one: Ecowitt's own lows and highs, or those its finer readings and ecobot-mcp's and Home Assistant's live readings gave it)."""
     sensor, place = r.sensor(mac, group), column_of(group, field)
     if sensor is None or sensor.kind not in KINDS or place is None:
         return {}, {}, {}
@@ -205,5 +241,5 @@ def history_on(r: Reader, mac: str, groups: list[str], plan: list[tuple[str, int
     return held
 
 
-__all__ = ["Held", "Store", "buckets_on", "counts_on", "directions_on", "first_minute_on", "history_on", "newest_minute_on", "pressure_on", "readings_on", "rows_on",
+__all__ = ["Held", "Store", "buckets_on", "counts_on", "directions_on", "first_minute_on", "history_on", "newest_minute_on", "pressure_on", "readings_on", "rows_on", "wind_readings_on",
            "slot_values_on"]
