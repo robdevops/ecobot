@@ -109,7 +109,7 @@ class HomeAssistantAPI:
                 now = self.clock()
                 name = prefix + ENTITIES["outdoor.temperature"].suffix
                 found = await self._asked(self.ha.history([name], now - LOOKBACK_DAYS * 86400, now))
-                self.earliest = found[name][0][0] if name in found else None
+                self.earliest = next((t for t, v in found.get(name, ()) if v is not None), None)   # (its first number)
                 self._looked = True
         return self.earliest
 

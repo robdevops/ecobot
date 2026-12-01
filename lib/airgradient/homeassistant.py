@@ -16,6 +16,7 @@ compared is that: none of its ranges are kept and it fills no gaps. The same rul
 import math
 from datetime import UTC, datetime
 
+from ..ecowitt.fallback import STALE_SECONDS
 from ..ecowitt.hass_history import rollup
 from ..ecowitt.hass_map import convert
 from ..ecowitt.homeassistant import parse_time
@@ -71,7 +72,7 @@ def ranges(history: dict[str, list[tuple[float, float]]], ids: dict[str, str], u
     for entity, states in history.items():
         name = ids[entity]
         kind = ENTITIES[name][1]
-        converted = [(t, convert(v, kind, units.get(entity))) for t, v in states]
+        converted = [(t, None if v is None else convert(v, kind, units.get(entity))) for t, v in states]
         found = rollup(converted, "mean", start, end, BUCKET, now)
         out[name] = {b: r for b, r in found.items() if b + BUCKET <= now}
     return out
@@ -84,7 +85,7 @@ def minutes(history: dict[str, list[tuple[float, float]]], ids: dict[str, str], 
     rows: dict[int, dict] = {}
     for entity, states in history.items():
         name = ids[entity]
-        converted = [(t, convert(v, ENTITIES[name][1], units.get(entity))) for t, v in states]
+        converted = [(t, None if v is None else convert(v, ENTITIES[name][1], units.get(entity))) for t, v in states]
         for minute, (value, _, _) in rollup(converted, "last", start, end, 60, now).items():
             if minute + 60 <= now:
                 rows.setdefault(minute, {"ts": minute})[name] = value
@@ -93,17 +94,28 @@ def minutes(history: dict[str, list[tuple[float, float]]], ids: dict[str, str], 
 
 def live(states: list[dict], ids: dict[str, str], now: float) -> dict | None:
     """The monitor's reading now from Home Assistant's states, in the cloud's shape (the fields metrics.STORED reads first, stamped with
-    the newest state's time, else `now`); None when it has none of the metrics."""
-    row, newest = {}, 0.0
+    the newest state's time, else `now`); None when it has none of the metrics. A state Home Assistant last heard of more than
+    STALE_SECONDS before `now` is not a reading of now (the monitor has stopped reporting, and Home Assistant keeps showing its last value):
+    it is left out. Its time is its `last_reported` (moved by every report, the same value or not), else, on a Home Assistant without
+    one, its `last_updated` (moved only by a change: a steady reading's is old, so there only a monitor all of whose states are stale is)."""
+    row, times, newest = {}, {}, 0.0
     for s in states:
         if not isinstance(s, dict) or (name := ids.get(str(s.get("entity_id", "")))) is None:
             continue
         try:
-            row[STORED[name][0][0]] = float(s.get("state"))
+            value = float(s.get("state"))
+            when = s.get("last_reported") or s.get("last_updated") or s.get("last_changed")
+            at = parse_time(when) if when else None
         except (TypeError, ValueError):
             continue
-        if when := s.get("last_updated") or s.get("last_changed"):
-            newest = max(newest, parse_time(when))
+        if not math.isfinite(value):
+            continue
+        row[STORED[name][0][0]], times[STORED[name][0][0]] = value, (at, bool(s.get("last_reported")))
+        if at is not None:
+            newest = max(newest, at)
+    if newest and now - newest > STALE_SECONDS:   # nothing heard of lately
+        return None
+    row = {k: v for k, v in row.items() if not (times[k][1] and times[k][0] is not None and now - times[k][0] > STALE_SECONDS)}
     if not row:
         return None
     return {**row, "timestamp": datetime.fromtimestamp(newest or now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}

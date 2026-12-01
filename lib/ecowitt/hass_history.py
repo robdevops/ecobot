@@ -18,10 +18,12 @@ from .hass_map import ENTITIES, NO_RANGE, Entity, convert, written
 SECONDS = {"1min": 60, "5min": 300, "30min": 1800, "4hour": 14400, "1day": 86400}
 
 
-def rollup(states: list[tuple[float, float]], mode: str, start: float, end: float, width: int, until: float) -> dict[int, tuple[float, float, float]]:
+def rollup(states: list[tuple[float, float | None]], mode: str, start: float, end: float, width: int,
+           until: float) -> dict[int, tuple[float, float, float]]:
     """{bucket start: (value, lowest, highest)} for each bucket of `width` seconds from the one holding `start` to the one holding `end`,
-    told from `states` ([(when, value)], oldest first; a value holds until the next). A bucket the reading had no value in at all is
-    left out, and one still going at `until` (now) is told only as far as it has gone."""
+    told from `states` ([(when, value)], oldest first; a value holds until the next, and a None is no value: the sensor was unavailable,
+    or had stopped reporting). A bucket the reading had no value in at all is left out, one it had a value in for only part of is told
+    from that part, and one still going at `until` (now) is told only as far as it has gone."""
     out: dict[int, tuple[float, float, float]] = {}
     times = [t for t, _ in states]
     for b in range(int(start // width) * width, int(end // width) * width + 1, width):
@@ -31,20 +33,21 @@ def rollup(states: list[tuple[float, float]], mode: str, start: float, end: floa
         i = bisect_right(times, b) - 1                      # the state held as the bucket began
         value = states[i][1] if i >= 0 else None
         at, area, covered = b, 0.0, 0.0
-        low = high = value
+        low = high = last = value
         j = i + 1
         while j < len(states) and times[j] < b_end:
             t, v = states[j]
             if value is not None:
                 area, covered = area + value * (t - at), covered + (t - at)
             at, value = t, v
-            low, high = (v if low is None else min(low, v)), (v if high is None else max(high, v))
+            if v is not None:
+                low, high, last = (v if low is None else min(low, v)), (v if high is None else max(high, v)), v
             j += 1
         if low is None:
             continue
         if value is not None and b_end > at:
             area, covered = area + value * (b_end - at), covered + (b_end - at)
-        told = (area / covered if covered else value) if mode == "mean" else high if mode == "max" else value
+        told = (area / covered if covered else last) if mode == "mean" else high if mode == "max" else last
         out[b] = (told, low, high)
     return out
 
@@ -52,7 +55,7 @@ def rollup(states: list[tuple[float, float]], mode: str, start: float, end: floa
 @dataclass(frozen=True)
 class Series:
     entity: Entity
-    states: list[tuple[float, float]]   # in the bot's units
+    states: list[tuple[float, float | None]]   # in the bot's units (None: no value)
 
 
 def history(series: list[Series], cycle: str, start: float, end: float, until: float) -> dict:
@@ -75,9 +78,9 @@ def history(series: list[Series], cycle: str, start: float, end: float, until: f
     return out
 
 
-def converted(states: list[tuple[float, float]], entity: Entity, unit: str | None) -> list[tuple[float, float]]:
-    """Home Assistant's numbers for this entity in the bot's units."""
-    return [(t, convert(v, entity.kind, unit, entity.scale)) for t, v in states]
+def converted(states: list[tuple[float, float | None]], entity: Entity, unit: str | None) -> list[tuple[float, float | None]]:
+    """Home Assistant's numbers for this entity in the bot's units (a None stays None)."""
+    return [(t, None if v is None else convert(v, entity.kind, unit, entity.scale)) for t, v in states]
 
 
 def merged(into: dict, more: dict, instead: frozenset[int] = frozenset()) -> dict:

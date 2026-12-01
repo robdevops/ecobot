@@ -5,7 +5,7 @@ import pytest
 
 from lib.ecowitt import Ecowitt
 from lib.ecowitt.live import BUCKET
-from lib.ecowitt.homeassistant import HomeAssistant, ranges_of, states_of
+from lib.ecowitt.homeassistant import HOLD_SECONDS, HomeAssistant, ended, ranges_of, states_of
 from tests.fakes import archived_station, bands_of, config
 
 M = 1_800_000_000 // BUCKET * BUCKET
@@ -15,11 +15,41 @@ def iso(t: float) -> str:
     return datetime.fromtimestamp(t, UTC).isoformat()
 
 
-def test_a_state_that_is_not_a_number_is_left_out_of_an_entitys_history():
+def test_unavailable_ends_a_value_and_another_state_that_is_not_a_number_is_left_out_of_an_entitys_history():
     rows = [{"entity_id": "sensor.a", "state": "12.5", "last_changed": iso(M)}, {"state": "unavailable", "last_changed": iso(M + 60)},
             {"state": "13.0", "last_changed": iso(M + 120)}, {"state": "oops"}, {"state": "9", "last_updated": iso(M + 30)},
-            {"state": "nan", "last_changed": iso(M + 180)}, {"state": "inf", "last_changed": iso(M + 240)}]   # numbers to float, not readings
-    assert states_of(rows) == [(M, 12.5), (M + 30, 9.0), (M + 120, 13.0)]
+            {"state": "nan", "last_changed": iso(M + 180)}, {"state": "inf", "last_changed": iso(M + 240)},   # numbers to float, not readings
+            {"state": "unknown", "last_changed": iso(M + 300)}]
+    assert states_of(rows) == [(M, 12.5), (M + 30, 9.0), (M + 60, None), (M + 120, 13.0), (M + 300, None)]
+
+
+def test_a_sensor_unavailable_in_five_minutes_has_no_range_for_them_and_its_value_isnt_held_through_them():
+    states = [(M - 3000, 20.0), (M - 200, None), (M + 400, 25.0)]
+    found = ranges_of(states, M - 1000, M + 1000)
+    assert found[M - 300][1:] == (20.0, 20.0)       # until it went (M - 200)
+    assert M not in found                            # unavailable all through M's five minutes: no range, not 20 held
+    assert found[M + 300][1:] == (25.0, 25.0)       # back, at M + 400
+
+
+def test_a_value_is_ended_five_minutes_after_the_sensor_last_reported_it_when_that_is_before_the_end():
+    states = [(M, 20.0)]
+    assert ended(states, M + 600, M + 3600) == [(M, 20.0), (M + 600 + HOLD_SECONDS, None)]   # stopped reporting at M + 600
+    assert ended(states, M + 3500, M + 3600) == states        # still reporting (the same value): held to the end
+    assert ended(states, None, M + 3600) == states            # (a Home Assistant without last_reported can't say)
+    assert ended([(M, 20.0), (M + 60, None)], M, M + 3600) == [(M, 20.0), (M + 60, None)]   # already unavailable
+
+
+async def test_a_sensor_that_stopped_reporting_has_no_ranges_after_it_stopped():
+    rows = [{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0", "last_changed": iso(M - 1000)}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/states":
+            return httpx.Response(200, json=[{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0",
+                                              "last_changed": iso(M - 1000), "last_reported": iso(M - 900)}])
+        return httpx.Response(200, json=[rows])
+    home = HomeAssistant("http://ha.local:8123/", "secret", httpx.MockTransport(handler))
+    found = (await home.ranges(M - 1200, M + 3000))["outdoor.temperature"]
+    assert min(found) == M - 900 and max(found) == M - 600   # held for HOLD_SECONDS after its last report (M - 900), then nothing
 
 
 def test_a_five_minutes_range_is_the_states_changed_to_in_it_and_the_one_held_as_it_began():

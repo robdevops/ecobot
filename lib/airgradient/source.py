@@ -115,6 +115,7 @@ class AirGradient(Source):
         self.requests = 0
         self.warmer = Warmer(self.warm, SAMPLE_SECONDS) if self.local else Warmer(self.warm)   # (Home Assistant's states too, once found)
         self._bucket: tuple[int, list[dict]] | None = None   # the bucket being averaged: (its start, the readings so far)
+        self._ha_stamp = 0.0                                  # the time of the last of Home Assistant's readings recorded (one isn't recorded twice)
         self._bucket_src = BOT                                # ... and whose readings they are (the monitor's, or Home Assistant's states)
         self._sampled: bool | None = None                     # did the last sample find a reading (the monitor's or Home Assistant's)?
         self._gap_tried: dict[date, float] = {}               # when the cloud was last asked to fill a gap in a day
@@ -449,6 +450,14 @@ class AirGradient(Source):
         now = time.time()
         self._current, self._fresh = (row, now), True
         await self._keep()
+        if src == HOME_ASSISTANT:   # Home Assistant's is a reading of when the monitor last reported it: filed then, and once
+            try:
+                at = min(now, datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp())
+            except (KeyError, AttributeError, ValueError):
+                at = now
+            if at <= self._ha_stamp:
+                return True
+            self._ha_stamp, now = at, at
         bucket = int(now) // BUCKET * BUCKET
         if self._bucket and (self._bucket[0] != bucket or self._bucket_src != src):
             await self._flush_bucket()

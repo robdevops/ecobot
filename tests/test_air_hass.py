@@ -8,7 +8,8 @@ import httpx
 import pytest
 
 from lib.airgradient import AirGradient
-from lib.airgradient.homeassistant import checked, entity_ids, find_prefix, ranges
+from lib.airgradient.homeassistant import checked, entity_ids, find_prefix, live, ranges
+from lib.airgradient.metrics import STORED
 from lib.ecowitt.homeassistant import HomeAssistant
 from lib.timeutil import naive_local
 from tests.fakes import air_transport, config
@@ -184,4 +185,101 @@ async def test_home_assistants_states_are_the_live_reading_and_are_sampled_like_
     assert rows[0]["ts"] == t0 and rows[0]["pm2_5"] == 24.0 and rows[0]["voc_index"] == 102.0 and rows[0]["_range"]["voc_index"] == (100.0, 104.0)   # the five samples' mean and band
     assert len(await air.store.load_minutes(t0, t0 + 360)) == 6
     assert not [c for c in fake.calls if c.endswith("/current")] or air.requests == 1   # the cloud was asked for the name at most
+    await air.close()
+
+
+def test_a_state_home_assistant_last_heard_of_long_ago_is_not_the_live_reading():
+    now = 1_793_000_100.0
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+    ids = {PREFIX + "voc_index": "voc_index", PREFIX + "nox_index": "nox_index", PREFIX + "pm2_5": "pm2_5"}
+    states = [{**state(PREFIX + "voc_index", 72), "last_updated": iso(now - 7200), "last_reported": iso(now - 30)},   # steady, still reported
+              {**state(PREFIX + "nox_index", 1), "last_updated": iso(now - 7200), "last_reported": iso(now - 3 * 3600)},   # stopped
+              state(PREFIX + "pm2_5", "unavailable")]
+    row = live(states, ids, now)
+    assert set(row) - {"timestamp"} == {STORED["voc_index"][0][0]} and row[STORED["voc_index"][0][0]] == 72.0   # only the one still reported
+    stale = [{**s, "last_reported": iso(now - 3 * 3600)} for s in states[:2]]
+    assert live(stale, ids, now) is None                                                      # all of it old: no reading now
+    old_ha = [{**state(PREFIX + "voc_index", 72), "last_updated": iso(now - 7200)}, {**state(PREFIX + "nox_index", 1), "last_updated": iso(now - 60)}]
+    assert set(live(old_ha, ids, now)) - {"timestamp"} == {STORED["voc_index"][0][0], STORED["nox_index"][0][0]}   # no last_reported: a steady one stays
+
+
+async def test_a_reading_of_home_assistants_is_recorded_once_at_its_own_time_not_again_while_it_is_stale(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from lib.airgradient import source
+    from lib.storage.catalogue import HOME_ASSISTANT
+    t0 = 1_793_000_100 // 300 * 300
+    clock = NS(t=float(t0))
+    monkeypatch.setattr(source, "time", NS(time=lambda: clock.t, monotonic=time.monotonic))
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+    fake = FakeHA()
+    reported = NS(t=t0 - 30)
+    fake.live = lambda: [{**state(PREFIX + "voc_index", 100), "last_updated": iso(t0 - 3600), "last_reported": iso(reported.t)}]
+    air = await air_with(tmp_path, fake)
+    for k in range(5):   # the monitor stops reporting after t0 - 30, and Home Assistant shows its last value meanwhile
+        clock.t = t0 + 60 * k + 1
+        await air.warm()
+    assert [m["ts"] for m in await air.store.load_minutes(t0 - 60, t0 + 600)] == [t0 - 60]   # filed once, in the minute it was reported
+    reported.t = t0 + 290
+    clock.t = t0 + 301
+    await air.warm()
+    assert [m["ts"] for m in await air.store.load_minutes(t0 - 60, t0 + 600)] == [t0 - 60, t0 + 240]
+    rows = await air.store.load(t0 - 600, t0 + 600, srcs=(HOME_ASSISTANT,))
+    assert t0 not in {r["ts"] for r in rows}        # (nothing filed in the bucket it was silent in but its own report)
+    await air.close()
+
+
+class OutageHA(FakeHA):
+    """Home Assistant whose monitor was unavailable for a while two hours ago, and has been unavailable for the last 20 minutes."""
+
+    def __init__(self, now):
+        super().__init__()
+        self.gaps = [(now - 7200, now - 3600), (now - 1200, now + 3600)]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        got = super().__call__(request)
+        if request.url.path == "/api/states":
+            return got
+        out = [[{**r, "state": "unavailable"} if any(a <= datetime.fromisoformat(r["last_changed"]).timestamp() < b for a, b in self.gaps) else r
+                for r in rows] for rows in got.json()]
+        return httpx.Response(200, json=out)
+
+
+def outside(ts, gaps, slack=0):
+    return not any(a + slack <= ts < b - slack for a, b in gaps)
+
+
+async def test_an_outage_in_home_assistants_history_is_imported_as_no_readings_not_the_last_value_held(tmp_path):
+    from lib.storage.catalogue import HOME_ASSISTANT
+    now = time.time()
+    fake = OutageHA(now)
+    air = await air_with(tmp_path, fake)
+    await air.import_history()
+    minutes = [m for m in await air.store.load_minutes(int(now - 4 * 3600) // 60 * 60, int(now)) if "voc_index" in m]
+    assert len(minutes) > 60 and all(outside(m["ts"], fake.gaps, 60) for m in minutes)          # no minute of the outages
+    assert any(m["ts"] < now - 7200 for m in minutes) and any(now - 3600 < m["ts"] < now - 1200 for m in minutes)
+    rows = await air.store.load(int(now - 4 * 3600), int(now), srcs=(HOME_ASSISTANT,))
+    assert rows and all(outside(r["ts"], fake.gaps, 300) for r in rows if "voc_index" in r)       # nor five minutes
+    await air.close()
+
+
+async def test_a_value_that_stopped_reporting_without_going_unavailable_is_not_held_to_now(tmp_path):
+    now = time.time()
+    fake = FakeHA()
+    stop = now - 1800
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+    fake.live = lambda: [{**state(PREFIX + "voc_index", 120), "last_updated": iso(stop), "last_reported": iso(stop)},
+                         state(PREFIX + "pm2_5", 24, "µg/m³")]
+    plain = fake.__call__
+
+    class Stopped(FakeHA):   # (its history: the minutes up to `stop`, nothing changed since)
+        def __call__(self, request):
+            got = plain(request)
+            if request.url.path == "/api/states":
+                return got
+            return httpx.Response(200, json=[[r for r in rows if datetime.fromisoformat(r["last_changed"]).timestamp() <= stop]
+                                             for rows in got.json()])
+    air = await air_with(tmp_path, Stopped.__call__.__get__(fake))
+    await air.import_history()
+    minutes = [m["ts"] for m in await air.store.load_minutes(int(now - 3 * 3600) // 60 * 60, int(now)) if "voc_index" in m]
+    assert minutes and max(minutes) < stop + 300 + 60                                                # held HOLD_SECONDS past its last report
     await air.close()
