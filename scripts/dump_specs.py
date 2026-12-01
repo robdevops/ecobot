@@ -157,6 +157,8 @@ async def main():
         for source in (eco, air):
             if source:
                 await source.close()
+        if eco:
+            storage.close()   # (the station holds the file, so this script's own hold is let go of too)
     print(f"written to {out}/")
 
 

@@ -105,7 +105,7 @@ async def start_sources(cfg: Config) -> tuple[list[Source], Config]:
         log.warning("The time zone has no name, only an offset (%s), so daylight saving will put the times out: set TZ, "
                     "e.g. TZ=Australia/Melbourne", cfg.tz)
     starts = []
-    if cfg.airgradient and storage is not None:   # (one file for both: the station's to close, else the sensor's)
+    if cfg.airgradient and storage is not None:   # (one file for both: held by the station; without one started, this function's hold is the sensor's)
         starts.append(start(AirGradient, cfg, storage=storage, owned=eco is None, ha=ha))
     if cfg.pollen:
         starts.append(start(Pollen, cfg))
@@ -114,8 +114,8 @@ async def start_sources(cfg: Config) -> tuple[list[Source], Config]:
     sources += [s for s in await asyncio.gather(*starts) if s is not None]   # (in this order, whichever answers first)
     if ha is not None:
         await ha.close()
-    if storage is not None and not sources:
-        storage.close()
+    if storage is not None and (eco is not None or not cfg.airgradient):
+        storage.close()   # this function's hold: the station holds the file once started; else the air sensor took this one (owned)
     if took:
         log.debug("Sources started in %.1fs: %s", sum(took.values()), ", ".join(f"{name} {seconds:.1f}" for name, seconds in took.items()))
     return sources, cfg

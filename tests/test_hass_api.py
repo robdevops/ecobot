@@ -9,7 +9,7 @@ from lib.ecowitt.api import EcowittAPI, EcowittError
 from lib.ecowitt.fallback import FallbackAPI, newest
 from lib.ecowitt.hass_api import HomeAssistantAPI, live_data
 from lib.homeassistant import HomeAssistant
-from tests.fakes import HA_PREFIX, MAC, TZ, config, ecowitt_transport, home_assistant_transport
+from tests.fakes import HA_PREFIX, HA_STEP, MAC, TZ, config, ecowitt_transport, home_assistant_transport
 
 pytestmark = pytest.mark.usefixtures("ha_states_unshared")   # (its fake Home Assistant changes between requests)
 
@@ -208,7 +208,8 @@ async def test_the_cloud_is_asked_only_when_both_are_set_and_only_home_assistant
 async def test_a_station_outage_home_assistant_recorded_is_no_readings_of_its_own_and_the_cloud_fills_it(tmp_path):
     now = datetime.now(timezone.utc).timestamp()
     outage = (now - 3 * 3600 - 37, now - 2 * 3600 + 11)   # the station off: its entities unavailable, then nothing until it is back
-    inside = lambda stamps: [b for b in stamps if outage[0] <= b and b + 300 <= outage[1]]
+    seen = -(-outage[0] // HA_STEP) * HA_STEP             # Home Assistant records it at the gateway's first report in it (the fake's grid)
+    inside = lambda stamps: [b for b in stamps if seen <= b and b + 300 <= outage[1]]
     api, _ = api_for(history_days=2, outages=[outage])
     alone = await api.history("x", "5min", local_now() - timedelta(hours=5), local_now(), "outdoor")
     stamps = [int(t) for t in alone["outdoor"]["temperature"]["list"]]
@@ -223,7 +224,7 @@ async def test_a_station_outage_home_assistant_recorded_is_no_readings_of_its_ow
     assert len(inside(stamps)) >= 11                                                   # the outage's hour, from the cloud
     (asked,) = [c for c in cloud.calls if c["path"] == "history"]                      # one request, for the span Home Assistant lacks
     span = [datetime.strptime(asked[k], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ).timestamp() for k in ("start_date", "end_date")]
-    assert span[0] <= outage[0] + 300 and span[1] >= outage[1] - 300 and span[1] - span[0] < 2 * 3600
+    assert span[0] <= seen + 300 and span[1] >= outage[1] - 300 and span[1] - span[0] < 2 * 3600
     await eco.close()
 
 

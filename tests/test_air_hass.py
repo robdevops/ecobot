@@ -151,13 +151,57 @@ async def test_the_air_sensor_shares_the_weather_stations_home_assistant_and_its
     eco_init, air_init = Ecowitt.__init__, AirGradient.__init__
     monkeypatch.setattr(core.Ecowitt, "__init__", lambda self, c, **kw: eco_init(self, c, eco_t, ha_t, **kw))
     monkeypatch.setattr(core.AirGradient, "__init__", lambda self, c, **kw: air_init(self, c, transport=air_t, **kw))
+    monkeypatch.setattr(core, "HomeAssistant", lambda url, token: HomeAssistant(url, token, ha_t))   # (the shared client on the fake)
     sources, _ = await core.start_sources(cfg)
     eco, air = sources
     assert air.ha is eco.ha and air.ha is not None and eco.home.ha is eco.ha              # one client, so Home Assistant failing is said once
+    assert (await eco.ha.states())[0]["entity_id"].startswith("sensor.")                  # ... on the fake Home Assistant, not the network
     await air.close()
     assert not eco.ha.client.is_closed                                                   # each holder lets go of it once: the last closes it
     await eco.close()
     assert eco.ha.client.is_closed
+
+
+async def test_a_weather_station_that_fails_to_start_leaves_the_shared_file_and_client_open_for_the_air_sensor(tmp_path, monkeypatch, caplog):
+    from ecobot_mcp import core
+    from lib.ecowitt import Ecowitt
+    from tests.fakes import ecowitt_transport, home_assistant_transport
+    cfg = config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok")
+    eco_t, _ = ecowitt_transport()
+    ha_t, _ = home_assistant_transport()
+    air_t, _ = air_transport()
+    eco_init, air_init = Ecowitt.__init__, AirGradient.__init__
+    monkeypatch.setattr(core.Ecowitt, "__init__", lambda self, c, **kw: eco_init(self, c, eco_t, ha_t, **kw))
+    monkeypatch.setattr(core.AirGradient, "__init__", lambda self, c, **kw: air_init(self, c, transport=air_t, **kw))
+    monkeypatch.setattr(core, "HomeAssistant", lambda url, token: HomeAssistant(url, token, ha_t))
+
+    async def broken(self, wait=True):
+        raise RuntimeError("the station's start failed")
+    monkeypatch.setattr(core.Ecowitt, "start", broken)
+    with caplog.at_level(logging.WARNING):
+        (air,) = (await core.start_sources(cfg))[0]
+    assert "closed database" not in caplog.text                                         # the station let go of its hold only
+    assert await air.store.storage.read(lambda r: r.meta("tz")) is not None              # the file is still open for the sensor
+    assert air.ha is not None and not air.ha.client.is_closed
+    await air.close()                                                                    # the last holder of both: it closes both
+    assert air.ha.client.is_closed
+    with pytest.raises(Exception):
+        air.store.storage.write_db.execute("SELECT 1")
+
+
+async def test_the_air_sensor_lets_go_of_the_shared_client_even_when_the_rest_of_its_close_fails(tmp_path, monkeypatch):
+    from lib.airgradient import source
+    transport, _ = air_transport()
+    ha = HomeAssistant("http://ha", "tok")
+    air = AirGradient(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), transport=transport, ha=ha)
+    await ha.close()                                                                     # (the maker's hold: the sensor's is the last)
+
+    async def broken(self):
+        raise RuntimeError("the file couldn't be closed")
+    monkeypatch.setattr(source.Source, "close", broken)
+    with pytest.raises(RuntimeError):
+        await air.close()
+    assert ha.client.is_closed
 
 
 async def test_without_the_weather_station_the_air_sensor_has_a_home_assistant_client_of_its_own(tmp_path):
@@ -288,3 +332,12 @@ async def test_a_value_that_stopped_reporting_without_going_unavailable_is_not_h
     minutes = [m["ts"] for m in await air.store.load_minutes(int(now - 3 * 3600) // 60 * 60, int(now)) if "voc_index" in m]
     assert minutes and max(minutes) < stop + HOLD_SECONDS + 60                                       # held HOLD_SECONDS past its last change
     await air.close()
+
+
+def test_a_state_whose_time_cannot_be_read_keeps_its_value_as_one_with_no_time_does():
+    """An unreadable time is an unknown one (device.heard skips it), as a missing time always was: the value is still the monitor's."""
+    now = 1_800_000_000
+    states = [{"entity_id": "sensor.a_pm2_5", "state": "5", "last_reported": "garbage"},
+              {"entity_id": "sensor.a_carbon_dioxide", "state": "400", "last_reported": datetime.fromtimestamp(now - 60, timezone.utc).isoformat()}]
+    got = live(states, {"sensor.a_pm2_5": "pm2_5", "sensor.a_carbon_dioxide": "co2"}, now)
+    assert got[STORED["pm2_5"][0][0]] == 5.0 and got[STORED["co2"][0][0]] == 400.0 and got["timestamp"] == "2027-01-15T07:59:00Z"

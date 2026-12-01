@@ -215,9 +215,11 @@ class AirGradient(Source):
         return line + "".join(f"; {n}" for n in notes)
 
     async def close(self):
-        await super().close()
-        if self.ha is not None:
-            await self.ha.close()
+        try:
+            await super().close()
+        finally:   # (the shared client is let go of even when the rest of the close fails)
+            if self.ha is not None:
+                await self.ha.close()
 
     async def _ha_entities(self, states: list[dict] | None = None) -> dict[str, str] | None:
         """Home Assistant's entities of the monitor (entity id -> metric), found once by their names (homeassistant.find_prefix: the one
