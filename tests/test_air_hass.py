@@ -10,7 +10,7 @@ import pytest
 from lib.airgradient import AirGradient
 from lib.airgradient.homeassistant import checked, entity_ids, find_prefix, live, ranges
 from lib.airgradient.metrics import STORED
-from lib.ecowitt.homeassistant import HOLD_SECONDS, HomeAssistant
+from lib.homeassistant import HOLD_SECONDS, HomeAssistant
 from lib.timeutil import naive_local
 from tests.fakes import air_transport, config
 
@@ -37,7 +37,7 @@ def test_states_become_each_five_minutes_mean_lowest_and_highest_and_a_bucket_st
     history = {PREFIX + "voc_index": [(t0 - 30, 100.0), (t0 + 60, 120.0), (t0 + 240, 90.0), (t0 + 360, 110.0)],
                PREFIX + "temperature": [(t0 - 30, 68.0)]}
     ids = {PREFIX + "voc_index": "voc_index", PREFIX + "temperature": "air_temperature"}
-    got = ranges(history, ids, {PREFIX + "temperature": "°F"}, t0, t0 + 599, now=t0 + 450)
+    got = ranges(history, ids, {PREFIX + "temperature": "°F"}, t0, t0 + 599, now=t0 + 450, width=300)
     mean, lo, hi = got["voc_index"][t0]
     assert (lo, hi) == (90.0, 120.0) and abs(mean - (100 * 60 + 120 * 180 + 90 * 60) / 300) < 1e-9
     assert t0 + 300 not in got["voc_index"]                                         # still going at now: left for the next time
@@ -153,16 +153,19 @@ async def test_the_air_sensor_shares_the_weather_stations_home_assistant_and_its
     monkeypatch.setattr(core.AirGradient, "__init__", lambda self, c, **kw: air_init(self, c, transport=air_t, **kw))
     sources, _ = await core.start_sources(cfg)
     eco, air = sources
-    assert air.ha is eco.ha and air.ha is not None and not air._own_ha                   # one client, so Home Assistant failing is said once
-    for source in sources:
-        await source.close()
+    assert air.ha is eco.ha and air.ha is not None and eco.home.ha is eco.ha              # one client, so Home Assistant failing is said once
+    await air.close()
+    assert not eco.ha.client.is_closed                                                   # each holder lets go of it once: the last closes it
+    await eco.close()
+    assert eco.ha.client.is_closed
 
 
 async def test_without_the_weather_station_the_air_sensor_has_a_home_assistant_client_of_its_own(tmp_path):
     transport, _ = air_transport()
     air = AirGradient(config(tmp_path, homeassistant_url="http://ha", homeassistant_token="tok"), transport=transport)
-    assert air.ha is not None and air._own_ha
+    assert air.ha is not None
     await air.close()
+    assert air.ha.client.is_closed
 
 
 async def test_home_assistants_states_are_the_live_reading_and_are_sampled_like_the_monitors_while_it_does_not_answer(tmp_path, monkeypatch):

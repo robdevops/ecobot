@@ -3,10 +3,14 @@
 The Ecowitt integration names its sensors sensor.<station>_<what>: sensor.ws2900_outdoor_temperature, sensor.ws2900_relative_pressure ...
 Each is one of the bot's series ("group.field", as Ecowitt's cloud names them), written in the unit the cloud writes it, so everything
 downstream (the cache, the charts, the report) sees the same thing whichever one the readings came from. Home Assistant shows a sensor in
-the unit its owner chose (°F, mph, inHg ...); `convert` brings that to the bot's (°C, km/h, hPa, mm).
+the unit its owner chose (°F, mph, inHg ...); `convert` (lib/homeassistant/units.py) brings that to the bot's (°C, km/h, hPa, mm), as
+each entity's `kind` and `scale` say.
 """
 
 from dataclasses import dataclass
+
+from ..homeassistant import device
+from ..homeassistant.units import convert
 
 
 @dataclass(frozen=True)
@@ -59,30 +63,9 @@ ENTITIES = _entities(
 )
 ANCHOR = ENTITIES["outdoor.temperature"].suffix   # the entity the station's name is read from
 NO_RANGE = ("wind.wind_direction",)               # a compass point has no lowest or highest
-# The station's entities read with any of its history (homeassistant.HomeAssistant.history's `device`): one or another of them changes
+# The station's entities read with any of its history (lib/homeassistant/client.py HomeAssistant.history's `device`): one or another of them changes
 # every few minutes while the gateway reports, so a stop is told from a steady reading (rain rate 0, solar 0 at night) asked for alone
 HEARTBEAT = ("outdoor.temperature", "outdoor.humidity", "indoor.temperature", "indoor.humidity", "pressure.relative", "pressure.absolute")
-
-
-# Home Assistant's units -> the bot's, per kind: a factor, or for the temperature a pair of (offset, factor): (value + offset) * factor
-FACTORS = {
-    "pressure": {"hPa": 1.0, "mbar": 1.0, "mb": 1.0, "kPa": 10.0, "Pa": 0.01, "inHg": 33.8639, "mmHg": 1.33322, "psi": 68.9476},
-    "speed": {"km/h": 1.0, "mph": 1.609344, "m/s": 3.6, "kn": 1.852, "ft/s": 1.09728},
-    "length": {"mm": 1.0, "cm": 10.0, "in": 25.4},
-    "rate": {"mm/h": 1.0, "mm/hr": 1.0, "in/h": 25.4, "in/hr": 25.4},
-}
-TEMPERATURE = {"°C": (0.0, 1.0), "℃": (0.0, 1.0), "°F": (-32.0, 5 / 9), "K": (-273.15, 1.0)}
-
-
-def convert(value: float, kind: str, unit: str | None, scale: float = 1.0) -> float:
-    """`value` in Home Assistant's `unit` as the bot's unit for this kind of reading (then times `scale`). A unit it does not know, or
-    a reading with no kind, is taken to be the bot's already."""
-    if kind == "temperature" and unit in TEMPERATURE:
-        offset, factor = TEMPERATURE[unit]
-        value = (value + offset) * factor
-    elif kind in FACTORS and unit in FACTORS[kind]:
-        value *= FACTORS[kind][unit]
-    return value * scale
 
 
 def written(value: float, decimals: int) -> str:
@@ -93,4 +76,7 @@ def written(value: float, decimals: int) -> str:
 
 def entity_ids(prefix: str, series: list[str] | None = None) -> dict[str, Entity]:
     """{entity id: Entity} for these series (all of them when None) under the station's name `prefix` ("sensor.ws2900_")."""
-    return {prefix + e.suffix: e for s, e in ENTITIES.items() if series is None or s in series}
+    return {i: ENTITIES[s] for i, s in device.entity_ids(prefix, {s: e.suffix for s, e in ENTITIES.items() if series is None or s in series}).items()}
+
+
+__all__ = ["ANCHOR", "ENTITIES", "HEARTBEAT", "NO_RANGE", "Entity", "convert", "entity_ids", "written"]

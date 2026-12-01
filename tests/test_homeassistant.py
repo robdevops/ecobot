@@ -5,7 +5,8 @@ import pytest
 
 from lib.ecowitt import Ecowitt
 from lib.ecowitt.live import BUCKET
-from lib.ecowitt.homeassistant import HOLD_SECONDS, HomeAssistant, ended, ranges_of, states_of
+from lib.ecowitt.hass_api import Station
+from lib.homeassistant import HOLD_SECONDS, HomeAssistant, ended, ranges_of, states_of
 from tests.fakes import archived_station, bands_of, config
 
 M = 1_800_000_000 // BUCKET * BUCKET
@@ -25,7 +26,7 @@ def test_unavailable_ends_a_value_and_another_state_that_is_not_a_number_is_left
 
 def test_a_sensor_unavailable_in_five_minutes_has_no_range_for_them_and_its_value_isnt_held_through_them():
     states = [(M - 3000, 20.0), (M - 200, None), (M + 400, 25.0)]
-    found = ranges_of(states, M - 1000, M + 1000)
+    found = ranges_of(states, M - 1000, M + 1000, BUCKET)
     assert found[M - 300][1:] == (20.0, 20.0)       # until it went (M - 200)
     assert M not in found                            # unavailable all through M's five minutes: no range, not 20 held
     assert found[M + 300][1:] == (25.0, 25.0)       # back, at M + 400
@@ -45,7 +46,7 @@ def station_history(rows_of):
         if request.url.path == "/api/states":
             return httpx.Response(200, json=[{"entity_id": "sensor.ws2900_outdoor_temperature", "state": "20.0", "last_changed": iso(M - 1000)}])
         return httpx.Response(200, json=[r for e in request.url.params["filter_entity_id"].split(",") if (r := rows_of(e))])
-    return HomeAssistant("http://ha.local:8123/", "secret", httpx.MockTransport(handler))
+    return Station(HomeAssistant("http://ha.local:8123/", "secret", httpx.MockTransport(handler)))
 
 
 async def test_a_steady_reading_of_a_station_still_reporting_is_held_and_one_that_stopped_has_no_ranges_after_it_stopped():
@@ -61,12 +62,12 @@ async def test_a_steady_reading_of_a_station_still_reporting_is_held_and_one_tha
 
 def test_a_five_minutes_range_is_the_states_changed_to_in_it_and_the_one_held_as_it_began():
     states = [(M - 3000, 20.0), (M + 10, 22.0), (M + 100, 19.5), (M + 400, 25.0)]
-    found = ranges_of(states, M - 1000, M + 1000)
+    found = ranges_of(states, M - 1000, M + 1000, BUCKET)
     assert found[M] == (4, 19.5, 22.0) or found[M][1:] == (19.5, 22.0)      # 20 (held as it began), 22 and 19.5 inside
     assert found[M - 300][1:] == (20.0, 20.0) and found[M - 300][0] == 2     # nothing changed: a range of nothing, counted as two readings
     assert found[M + 300][1:] == (19.5, 25.0)                                # 19.5 held at the start, 25.0 arrived
     assert min(found) == M - 900 and max(found) == M + 600                   # (the stretch around M + 900 is not over yet at M + 1000)
-    assert ranges_of([], M - 1000, M + 1000) == {} and ranges_of([(M + 5000, 1.0)], M - 1000, M + 1000) == {}   # nothing known before
+    assert ranges_of([], M - 1000, M + 1000, BUCKET) == {} and ranges_of([(M + 5000, 1.0)], M - 1000, M + 1000, BUCKET) == {}   # nothing known before
 
 
 def station(entities: dict[str, list[dict]], extra_states=()):
@@ -87,7 +88,7 @@ async def test_the_readings_home_assistant_kept_become_ranges_by_series_with_the
     vpd = [{"state": "8.0", "last_changed": iso(M - 1000)}, {"state": "12.0", "last_changed": iso(M + 20)}]
     transport, seen = station({"sensor.ws2900_outdoor_temperature": temperature, "sensor.ws2900_vapour_pressure_deficit": vpd,
                                "sensor.ws2900_wind_speed": [{"state": "5", "last_changed": iso(M)}]})
-    home = HomeAssistant("http://ha.local:8123/", "secret", transport)
+    home = Station(HomeAssistant("http://ha.local:8123/", "secret", transport))
     found = await home.ranges(M - 400, M + 700)
     assert set(found) == {"outdoor.temperature", "outdoor.vpd"}                          # the others the station has no history for
     assert found["outdoor.temperature"][M][1:] == (20.0, 23.0)
@@ -95,15 +96,15 @@ async def test_the_readings_home_assistant_kept_become_ranges_by_series_with_the
     paths = [p for p, _, _ in seen]
     assert paths[0] == "/api/states" and paths[1].startswith("/api/history/period/") and {a for _, _, a in seen} == {"Bearer secret"}
     assert "sensor.ws2900_outdoor_temperature" in seen[1][1]["filter_entity_id"] and "sensor.ws2900_wind_speed" not in seen[1][1]["filter_entity_id"]
-    await home.close()
+    await home.ha.close()
 
 
 async def test_a_home_assistant_without_the_ecowitt_integration_says_so():
     transport, _ = station({"sensor.other_thing": [{"state": "1", "last_changed": iso(M)}]})
-    home = HomeAssistant("http://ha.local", "t", transport)
+    home = Station(HomeAssistant("http://ha.local", "t", transport))
     with pytest.raises(LookupError, match="outdoor_temperature"):
         await home.ranges(M - 400, M + 700)
-    await home.close()
+    await home.ha.close()
 
 
 async def test_the_station_folds_home_assistants_readings_into_its_ranges_and_logs_a_failure_once(tmp_path, archived_cache, caplog):
@@ -114,6 +115,7 @@ async def test_the_station_folds_home_assistants_readings_into_its_ranges_and_lo
     changes = [{"state": str(10 + (i % 4)), "last_changed": iso(t0 + 60 * i)} for i in range(100)]
     transport, _ = station({"sensor.ws2900_outdoor_temperature": changes})
     eco.ha = HomeAssistant("http://ha", "t", transport)
+    eco.station = Station(eco.ha)
     caplog.set_level("INFO")
     await eco.import_ranges()
     marks = bands_of(eco.storage, eco.mac, "outdoor.temperature", int(t0), int(now))
@@ -144,4 +146,22 @@ async def test_with_home_assistant_as_the_stations_source_nothing_is_read_back_f
     before = len(home.calls) if hasattr(home, "calls") else None
     assert await eco.import_ranges() is None
     assert before is None or len(home.calls) == before                           # (nothing was asked)
+    await eco.close()
+
+
+async def test_a_station_outage_home_assistant_recorded_gives_no_bands_and_no_value_carried_across_it(tmp_path, archived_cache):
+    eco, _ = await archived_station(tmp_path, archived_cache)
+    now = datetime.now(UTC).timestamp()
+    t0 = now - 7200
+    out_from, out_until = t0 + 1800, t0 + 3600   # the station off: Home Assistant marks its entities unavailable, then nothing until it is back
+    changes = [{"state": "unavailable" if out_from <= t0 + 60 * i < out_until else str(10 + (i % 4)), "last_changed": iso(t0 + 60 * i)}
+               for i in range(100) if not (out_from + 60 <= t0 + 60 * i < out_until)]
+    transport, _ = station({"sensor.ws2900_outdoor_temperature": changes})
+    eco.ha = HomeAssistant("http://ha", "t", transport)
+    eco.station = Station(eco.ha)
+    await eco.import_ranges()                                                     # (import_ranges -> Station.ranges -> put_ranges)
+    marks = bands_of(eco.storage, eco.mac, "outdoor.temperature", int(t0), int(now))
+    inside = [m for m in marks if out_from + BUCKET // 2 <= m <= out_until - BUCKET // 2]
+    assert not inside                                                             # no band in the outage, not the last value held through it
+    assert any(m < out_from for m in marks) and any(m > out_until for m in marks)  # the bands either side are kept
     await eco.close()

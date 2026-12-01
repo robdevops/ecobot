@@ -15,7 +15,7 @@ from ecobot_mcp import core
 from lib.airgradient import AirGradient
 from lib.ecowitt import Ecowitt, source as eco_source
 from lib.ecowitt.fallback import FallbackAPI
-from lib.ecowitt.homeassistant import HomeAssistant
+from lib.homeassistant import HomeAssistant
 from lib.mcp_server import WEATHER_URI, EcobotServer
 from lib.service import current as cur
 from lib.service.alerts import AlertRules

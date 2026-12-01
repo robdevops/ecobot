@@ -1,37 +1,30 @@
-"""The station's readings as Home Assistant saw them, for the lowest and highest of each 5 minutes (the bands of the 5-minute rows).
+"""Home Assistant's REST API, as both devices read it (the weather station's Ecowitt integration, the air monitor's AirGradient one):
+its states now, its settings and its recorded history, and its failing said once for everyone asking.
 
-Home Assistant's Ecowitt integration is sent every reading the gateway makes (every 16 to 60 seconds, as the gateway is set), and keeps
-every change of each sensor for a while (10 days unless its recorder is set otherwise). That is finer than anything Ecowitt's cloud gives
-(one reading a minute live, one value per 5 minutes in its history), and it covers the time the bot was not running. So the bot reads
-those changes back through Home Assistant's REST API and folds them into the same 5-minute ranges its own live readings go to.
+One client serves the whole process (ecobot_mcp/core.start_sources makes it and hands it to both sources), so its connections, its
+shared /api/states answer and its account of an outage (Trouble) are one. Each holder closes it once (`held`, `close`); the last close
+closes it.
 
-Home Assistant records a state only when it changes, so the value a sensor held at the start of a stretch (its last state before it)
-counts in that stretch too. A stretch where it did not change has a range of nothing, which is a range all the same.
-Entities are found by their names: the Ecowitt integration calls them sensor.<station>_outdoor_temperature, sensor.<station>_humidity ...
+Home Assistant records a state only when it changes: `states_of` reads an entity's history as [(when, value)], a None from when it was
+unavailable, and `ended` ends a value once the device it belongs to has stopped changing anything (HOLD_SECONDS).
 """
 
 import asyncio
 import logging
 import math
 import time
-from bisect import bisect_left
 from datetime import UTC, datetime
 
 import httpx
 from urllib.parse import urlsplit
 
 from ..netenv import local_name_hint
-from ..series import derives_range
 from ..tls import ssl_context
-from .hass_map import ANCHOR, ENTITIES, HEARTBEAT, NO_RANGE, convert, entity_ids
-from .live import BUCKET
 
 log = logging.getLogger(__name__)
 
-HALF = BUCKET // 2
 STATES_SHARE_SECONDS = 5.0   # one /api/states answer serves every caller this long (the station's and the air monitor's finding their entities
                              # and their live readings at start ask for it at about the same moment)
-RANGE_SERIES = [e.series for e in ENTITIES.values() if e.group != "rainfall" and e.series not in NO_RANGE and derives_range(e.field)]   # what a chart shades
 
 
 def parse_time(text: str) -> float:
@@ -74,25 +67,6 @@ def ended(states: list[tuple[float, float | None]], heard: float | None, end: fl
     return [*states, (stop, None)] if stop < end else states
 
 
-def ranges_of(states: list[tuple[float, float | None]], start: float, end: float) -> dict[int, tuple[int, float, float]]:
-    """{5-minute mark: (readings, lowest, highest)} for each mark whose five minutes (centred on it) fall within [start, end] and in which the
-    sensor had a value: the states changed to in those minutes, and the one it held when they began (a None is no value: the sensor was
-    unavailable). Fewer than two readings count as two."""
-    times = [t for t, _ in states]
-    out = {}
-    for mark in range(int(start // BUCKET + 1) * BUCKET, int(end // BUCKET) * BUCKET + 1, BUCKET):
-        lo_t, hi_t = mark - HALF, mark + HALF
-        if hi_t > end:
-            break
-        inside = [v for _, v in states[bisect_left(times, lo_t):bisect_left(times, hi_t)] if v is not None]
-        before = bisect_left(times, lo_t)
-        if before and states[before - 1][1] is not None:   # what it held as the stretch began (None: it had no value)
-            inside.append(states[before - 1][1])
-        if inside:
-            out[mark] = (max(2, len(inside)), min(inside), max(inside))
-    return out
-
-
 NAME_NOT_FOUND = ("name or service not known", "nodename nor servname", "temporary failure in name resolution", "getaddrinfo failed")
 
 
@@ -120,19 +94,28 @@ class Trouble:
 
 
 class HomeAssistant:
-    """Home Assistant's REST API: the station's entities (found by name), their states now and their history."""
+    """Home Assistant's REST API: every entity's state now, its settings and the recorded history of some entities."""
 
     def __init__(self, url: str, token: str, transport=None, clock=time.monotonic):
         self.client = httpx.AsyncClient(base_url=url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=60, transport=transport,
                                         verify=ssl_context())
         self.trouble = Trouble(url)
-        self.prefix: str | None = None
         self.units: dict[str, str] = {}   # entity id -> the unit Home Assistant shows it in (read with its states)
         self.clock = clock
         self._states: tuple[float, list[dict]] | None = None   # (when it came, the last /api/states answer), shared STATES_SHARE_SECONDS
         self._states_flight: asyncio.Future | None = None       # the /api/states request out now, which every caller awaits
+        self._holders = 1                                       # its maker, and each `held` since: the last to close closes it
+
+    def held(self) -> "HomeAssistant":
+        """This client, taken by one more holder (a source, the station's API), which closes it once as its maker does."""
+        self._holders += 1
+        return self
 
     async def close(self):
+        """Let go of it: closed once the last holder has."""
+        self._holders -= 1
+        if self._holders > 0:
+            return
         if self._states_flight is not None and not self._states_flight.done():
             self._states_flight.cancel()
         await self.client.aclose()
@@ -143,8 +126,8 @@ class HomeAssistant:
         return res.json()
 
     async def states(self) -> list[dict]:
-        """Every entity's state now ({"entity_id", "state", "attributes", "last_changed", "last_updated" ...}); the units of the station's
-        are kept for converting what its history says. One answer is shared: a request already out is awaited rather than sent again,
+        """Every entity's state now ({"entity_id", "state", "attributes", "last_changed", "last_updated" ...}); their units are kept for
+        converting what their history says. One answer is shared: a request already out is awaited rather than sent again,
         and an answer under STATES_SHARE_SECONDS old is used as it is (callers only read it)."""
         if self._states is not None and self.clock() - self._states[0] < STATES_SHARE_SECONDS:
             return self._states[1]
@@ -164,24 +147,6 @@ class HomeAssistant:
     async def config(self) -> dict:
         """Home Assistant's own settings: its time zone, its location and name."""
         return await self._get("/api/config")
-
-    async def find_prefix(self, states: list[dict] | None = None) -> str | None:
-        """The start of the Ecowitt entities' names ("sensor.ws2900_"), found from the one called ...outdoor_temperature; None when there is none."""
-        found = sorted(s["entity_id"] for s in (states if states is not None else await self.states())
-                       if str(s.get("entity_id", "")).startswith("sensor.") and s["entity_id"].endswith("_" + ANCHOR))
-        if not found:
-            return None
-        if len(found) > 1:
-            log.warning("Home Assistant has %d stations' outdoor temperatures (%s); using %s", len(found), ", ".join(found), found[0])
-        return found[0][: -len(ANCHOR)]
-
-    async def station(self) -> str:
-        """The station's entity prefix, found once. LookupError when Home Assistant has no Ecowitt sensors."""
-        if self.prefix is None:
-            self.prefix = await self.find_prefix()
-            if self.prefix is None:
-                raise LookupError("Home Assistant has no sensor ending in _" + ANCHOR + " (is the Ecowitt integration set up?)")
-        return self.prefix
 
     async def history(self, ids: list[str], start: float, end: float,
                       device: list[str] | None = None) -> dict[str, list[tuple[float, float | None]]]:
@@ -204,15 +169,5 @@ class HomeAssistant:
         # A working device changes one entity or another every minute or two: once none has for HOLD_SECONDS, it has stopped.
         return {entity: ended(states, heard, end) for entity, states in out.items()}
 
-    async def ranges(self, start: float, end: float | None = None) -> dict[str, dict[int, tuple[int, float, float]]]:
-        """{series: {5-minute mark: (readings, lowest, highest)}} for the readings Home Assistant kept from `start` to `end` (epoch seconds;
-        now by default). A series it has no entity or no states for is left out."""
-        end = time.time() if end is None else end
-        names = entity_ids(await self.station(), RANGE_SERIES)
-        out = {}
-        for entity, states in (await self.history(list(names), start - BUCKET, end, list(entity_ids(self.prefix, HEARTBEAT)))).items():
-            e = names[entity]
-            converted = [(t, None if v is None else round(convert(v, e.kind, self.units.get(entity), e.scale), 6)) for t, v in states]
-            if found := ranges_of(converted, start, end):
-                out[e.series] = {m: (n, lo, hi) for m, (n, lo, hi) in found.items()}
-        return out
+
+__all__ = ["GONE", "HOLD_SECONDS", "HomeAssistant", "Trouble", "ended", "parse_time", "states_of"]

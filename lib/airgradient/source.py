@@ -32,8 +32,8 @@ import httpx
 
 from ..captions import CHART_HINT, wants_chart
 from ..config import Config
+from ..homeassistant import HomeAssistant
 from ..sources import Source
-from ..ecowitt.homeassistant import HomeAssistant
 from ..ecowitt.live import BUCKET
 from ..ecowitt.query import KEEP_HOURS, MINUTE_HOURS
 from ..lines import RANGE_KEEP_DAYS, Plotted, Sample, build_line, readings_mean
@@ -96,8 +96,8 @@ class AirGradient(Source):
 
     def __init__(self, cfg: Config, transport=None, ha: HomeAssistant | None = None, storage: Storage | None = None,
                  owned: bool | None = None):
-        """ha: the weather station's Home Assistant client, shared (so a failing Home Assistant is said once); else one of its own when
-        Home Assistant is set. storage: the bot's file (lib/storage), the station's, shared; without one the source opens it itself.
+        """ha: the process's Home Assistant client, shared with the weather station (so a failing Home Assistant is said once), held and
+        let go of at close; else one of its own when Home Assistant is set. storage: the bot's file (lib/storage), the station's, shared; without one the source opens it itself.
         owned: the file is this source's to close (so when it opened it, or no station has it)."""
         self.loc, self.tz = cfg.airgradient_location or "local", cfg.tz   # (the stored readings are kept under this)
         self.token = cfg.airgradient_token
@@ -119,9 +119,8 @@ class AirGradient(Source):
         self._bucket_src = BOT                                # ... and whose readings they are (the monitor's, or Home Assistant's states)
         self._sampled: bool | None = None                     # did the last sample find a reading (the monitor's or Home Assistant's)?
         self._gap_tried: dict[date, float] = {}               # when the cloud was last asked to fill a gap in a day
-        self.ha = (ha or (HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token) if cfg.homeassistant else None)
-                   if cfg.airgradient_source in ("auto", "homeassistant") else None)   # (a client passed is the station's, shared)
-        self._own_ha = ha is None and self.ha is not None
+        self.ha = ((ha.held() if ha else HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token) if cfg.homeassistant else None)
+                   if cfg.airgradient_source in ("auto", "homeassistant") else None)
         self._ha_ids: dict[str, str] | None = None            # Home Assistant's entities of the monitor (entity id -> metric), once found
         self._ha_ok: bool | None = None                       # Home Assistant's history: None until first read
         self._ha_said: set[str] = set()                       # what was said once about it: no sensor, a metric that is another variant
@@ -217,7 +216,7 @@ class AirGradient(Source):
 
     async def close(self):
         await super().close()
-        if self._own_ha:
+        if self.ha is not None:
             await self.ha.close()
 
     async def _ha_entities(self, states: list[dict] | None = None) -> dict[str, str] | None:
@@ -266,7 +265,7 @@ class AirGradient(Source):
             for chunk in range(start, int(now), 86400):   # a day a request
                 until = min(chunk + 86400, now)
                 history = await self.ha.history(list(ids), chunk - BUCKET, until)
-                for name, got in ha_ranges(history, ids, self.ha.units, chunk, until - 1, now).items():
+                for name, got in ha_ranges(history, ids, self.ha.units, chunk, until - 1, now, BUCKET).items():
                     found.setdefault(name, {}).update(got)
                 if until > minutes_from:
                     minutes += ha_minutes(history, ids, self.ha.units, max(chunk, minutes_from), until - 1, now)

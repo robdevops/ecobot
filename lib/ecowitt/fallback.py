@@ -1,6 +1,7 @@
 """Two Ecowitt APIs as one: Home Assistant answers, and Ecowitt's cloud makes up what it cannot.
 
-  - realtime: Home Assistant's reading, unless it is down or stale (the gateway has stopped reporting to it), when the cloud's is asked for and
+  - realtime: Home Assistant's reading, unless it is down or stale (the gateway has stopped reporting to it: Home Assistant has heard of none
+    of the station's entities for STALE_SECONDS, the rule the air monitor's live reading follows too), when the cloud's is asked for and
     the newer of the two is used;
   - history: Home Assistant's buckets; those it has none of (before it began recording, while it or its Ecowitt integration was down) are
     asked of the cloud in one request for the span they cover, and the cloud's readings fill the gaps (Home Assistant's are kept where both
@@ -15,14 +16,13 @@ import logging
 import time
 from datetime import datetime
 
+from ..homeassistant import fresh
 from ..timeutil import local_epoch, naive_local
 from .api import CYCLES, EcowittError
 from .hass_history import SECONDS, merged, present
 from .hass_map import ENTITIES
 
 log = logging.getLogger(__name__)
-
-STALE_SECONDS = 600     # a live reading older than this is stale: the other API may have a fresher one
 
 
 def newest(data: dict) -> int:
@@ -38,7 +38,7 @@ def newest(data: dict) -> int:
 
 
 class Outage:
-    """An API failing, said once for as long as it lasts, and that it is answering again (as homeassistant.Trouble, for an API without one)."""
+    """An API failing, said once for as long as it lasts, and that it is answering again (as lib/homeassistant/client.py Trouble, for an API without one)."""
 
     def __init__(self, name: str):
         self.name, self.failing = name, False
@@ -109,7 +109,9 @@ class FallbackAPI:
         except EcowittError as e:
             self._failed("first", "the live reading", e)
             failure = e
-        if data and self.clock() - newest(data) <= STALE_SECONDS:
+        # (the station last heard of by any of its entities, as the first says it, else its reading's newest time: a reading of one group,
+        # the rain rate at 0, may rightly not have changed for hours)
+        if data and fresh(getattr(self.first, "heard", None) or newest(data), self.clock()):
             return data
         try:
             other = await self.second.realtime(mac, groups, urgent)

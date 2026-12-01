@@ -1,4 +1,5 @@
-from lib.ecowitt.hass_history import Series, converted, history, merged, present, rollup
+from lib.ecowitt.hass_history import Series, converted, history, merged, present
+from lib.homeassistant import rollup
 from lib.ecowitt.hass_map import ENTITIES, convert, entity_ids, written
 
 NEVER = 10 ** 12

@@ -100,7 +100,7 @@ async def test_a_name_that_cannot_be_found_is_said_once_for_every_place_that_ask
 
 def test_outside_docker_a_name_that_cannot_be_found_is_to_be_checked_or_given_as_an_address(monkeypatch, caplog):
     from lib import netenv
-    from lib.ecowitt.homeassistant import Trouble
+    from lib.homeassistant import Trouble
     monkeypatch.setattr(netenv, "docker_private_network", lambda: False)
     caplog.set_level(logging.INFO)
     Trouble("http://homeassistant.local:8123").failed("live reading", "[Errno -2] Name or service not known")

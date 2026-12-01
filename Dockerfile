@@ -82,7 +82,7 @@ FROM app AS irrigation-mcp
 COPY --from=venv-irrigation /opt/venv /opt/venv
 RUN DATA_DIR=/tmp/build python -c "import sys, importlib.util; import irrigation_mcp.__main__, lib.irrigation.server, lib.irrigation.check, \
 lib.irrigation.ecobot, lib.irrigation.state, lib.alert_log; \
-assert not [m for m in sys.modules if m.split('.')[0] in ('telegram', 'openai', 'PIL', 'ecobot_mcp') or m.startswith(('lib.ecowitt', \
+assert not [m for m in sys.modules if m.split('.')[0] in ('telegram', 'openai', 'PIL', 'ecobot_mcp') or m.startswith(('lib.ecowitt', 'lib.homeassistant', \
 'lib.airgradient', 'lib.forecast', 'lib.pollen', 'lib.storage', 'lib.service', 'lib.mcp_server', 'lib.bot'))], 'irrigation-mcp imported another program'; \
 assert importlib.util.find_spec('telegram') is None and importlib.util.find_spec('PIL') is None" \
  && rm -rf /tmp/build
@@ -96,7 +96,7 @@ FROM app AS ecobot
 COPY --from=venv-bot /opt/venv /opt/venv
 COPY ecobot.py ./
 RUN DATA_DIR=/tmp/build python -c "import sys, importlib.util; import lib.bot, ecobot, lib.upstream, lib.weather, lib.irrigation_remote; \
-assert not [m for m in sys.modules if m.split('.')[0] == 'PIL' or m.startswith(('lib.ecowitt', 'lib.airgradient', 'lib.forecast', \
+assert not [m for m in sys.modules if m.split('.')[0] == 'PIL' or m.startswith(('lib.ecowitt', 'lib.homeassistant', 'lib.airgradient', 'lib.forecast', \
 'lib.pollen', 'lib.storage', 'lib.charts', 'lib.draw', 'lib.gauges', 'lib.irrigation.tuya', 'lib.irrigation.watchdog', \
 'lib.irrigation.check', 'lib.irrigation.server'))], 'the bot imported a source, the drawing or the irrigation controller'; \
 assert importlib.util.find_spec('PIL') is None" \

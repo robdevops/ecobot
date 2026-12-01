@@ -16,11 +16,7 @@ compared is that: none of its ranges are kept and it fills no gaps. The same rul
 import math
 from datetime import UTC, datetime
 
-from ..ecowitt.fallback import STALE_SECONDS
-from ..ecowitt.hass_history import rollup
-from ..ecowitt.hass_map import convert
-from ..ecowitt.homeassistant import parse_time
-from ..ecowitt.live import BUCKET
+from ..homeassistant import converted, device, fresh, heard, rollup
 from .metrics import STORED
 
 # The bot's metric -> the end of its entity's name in Home Assistant (sensor.<device>_<suffix>) and what it measures, for its unit
@@ -39,42 +35,23 @@ MIN_COMPARED = 12    # ... once this many were compared (fewer: each five minute
 def find_prefix(states: list[dict], current: dict | None = None) -> tuple[str | None, int]:
     """(the start of the air sensor's entity names, "sensor.open_air_"; None when Home Assistant has none, how many sensors it has).
     With several, the one whose VOC (or NOx) index is now nearest the bot's own reading."""
-    found: dict[str, dict] = {}
-    for s in states:
-        entity = str(s.get("entity_id", "")) if isinstance(s, dict) else ""
-        for anchor in ANCHORS:
-            if entity.startswith("sensor.") and entity.endswith("_" + anchor):
-                found.setdefault(entity[: -len(anchor)], {})[anchor] = s.get("state")
-    if not found:
-        return None, 0
-
-    def distance(prefix: str) -> float:
-        for anchor in ANCHORS:
-            try:
-                return abs(float(found[prefix][anchor]) - float((current or {})[anchor]))
-            except (KeyError, TypeError, ValueError):
-                continue
-        return math.inf
-    return min(sorted(found), key=distance), len(found)
+    return device.find_prefix(states, ANCHORS, current)
 
 
 def entity_ids(prefix: str, states: list[dict]) -> dict[str, str]:
     """{entity id: the bot's metric} for the metrics Home Assistant has an entity for."""
-    have = {s.get("entity_id") for s in states if isinstance(s, dict)}
-    return {prefix + suffix: name for name, (suffix, _) in ENTITIES.items() if prefix + suffix in have}
+    return device.entity_ids(prefix, {name: suffix for name, (suffix, _) in ENTITIES.items()}, states)
 
 
 def ranges(history: dict[str, list[tuple[float, float]]], ids: dict[str, str], units: dict[str, str], start: float, end: float,
-           now: float) -> dict[str, dict[int, tuple[float, float, float]]]:
-    """{metric: {5-minute bucket start: (mean, lowest, highest)}} of each bucket from the one holding `start` to the one holding `end`
-    that Home Assistant had a value in all through (the last, still going at `now`, is left for the next time)."""
+           now: float, width: int) -> dict[str, dict[int, tuple[float, float, float]]]:
+    """{metric: {bucket start: (mean, lowest, highest)}} of each bucket of `width` seconds (the bot's 5 minutes) from the one holding `start`
+    to the one holding `end` that Home Assistant had a value in (the last, still going at `now`, is left for the next time)."""
     out = {}
     for entity, states in history.items():
         name = ids[entity]
-        kind = ENTITIES[name][1]
-        converted = [(t, None if v is None else convert(v, kind, units.get(entity))) for t, v in states]
-        found = rollup(converted, "mean", start, end, BUCKET, now)
-        out[name] = {b: r for b, r in found.items() if b + BUCKET <= now}
+        found = rollup(converted(states, ENTITIES[name][1], units.get(entity)), "mean", start, end, width, now)
+        out[name] = {b: r for b, r in found.items() if b + width <= now}
     return out
 
 
@@ -85,8 +62,7 @@ def minutes(history: dict[str, list[tuple[float, float]]], ids: dict[str, str], 
     rows: dict[int, dict] = {}
     for entity, states in history.items():
         name = ids[entity]
-        converted = [(t, None if v is None else convert(v, ENTITIES[name][1], units.get(entity))) for t, v in states]
-        for minute, (value, _, _) in rollup(converted, "last", start, end, 60, now).items():
+        for minute, (value, _, _) in rollup(converted(states, ENTITIES[name][1], units.get(entity)), "last", start, end, 60, now).items():
             if minute + 60 <= now:
                 rows.setdefault(minute, {"ts": minute})[name] = value
     return [rows[t] for t in sorted(rows)]
@@ -94,28 +70,22 @@ def minutes(history: dict[str, list[tuple[float, float]]], ids: dict[str, str], 
 
 def live(states: list[dict], ids: dict[str, str], now: float) -> dict | None:
     """The monitor's reading now from Home Assistant's states, in the cloud's shape (the fields metrics.STORED reads first, stamped with
-    the newest state's time, else `now`); None when it has none of the metrics, or when Home Assistant last heard of it more than
-    STALE_SECONDS before `now`: the monitor has stopped reporting, and Home Assistant keeps showing its last values. That is told of the
-    monitor as a whole, by the newest time of any of its states (`last_reported`, else `last_updated`): a state's own time is no guide,
-    as one entity may rightly stay the same for hours (NOx 1), and Home Assistant moves its time only on a change (`last_reported`, as
-    /api/states serves it, isn't moved by a report of the same value)."""
-    row, newest = {}, 0.0
+    the newest state's time, else `now`); None when it has none of the metrics, or when Home Assistant has heard of none of its entities
+    for STALE_SECONDS (lib/homeassistant/device.py heard and fresh, the rule the station's live reading follows too): the monitor has
+    stopped reporting, and Home Assistant keeps showing its last values."""
+    newest = heard(states, ids)
+    if not fresh(newest, now):   # nothing heard of lately
+        return None
+    row = {}
     for s in states:
         if not isinstance(s, dict) or (name := ids.get(str(s.get("entity_id", "")))) is None:
             continue
         try:
             value = float(s.get("state"))
-            when = s.get("last_reported") or s.get("last_updated") or s.get("last_changed")
-            at = parse_time(when) if when else None
         except (TypeError, ValueError):
             continue
-        if not math.isfinite(value):
-            continue
-        row[STORED[name][0][0]] = value
-        if at is not None:
-            newest = max(newest, at)
-    if newest and now - newest > STALE_SECONDS:   # nothing heard of lately
-        return None
+        if math.isfinite(value):
+            row[STORED[name][0][0]] = value
     if not row:
         return None
     return {**row, "timestamp": datetime.fromtimestamp(newest or now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}

@@ -20,8 +20,8 @@ from .api import FINE_CYCLES, EcowittAPI, GROUPS, NotInYet, unit_text
 from ..public_holidays import PublicHolidays
 from .fetch import Fetcher, Recent
 from .fallback import FallbackAPI, newest
-from .hass_api import HomeAssistantAPI
-from .homeassistant import HomeAssistant
+from ..homeassistant import HomeAssistant
+from .hass_api import HomeAssistantAPI, Station
 from .live import BUCKET, readings_in
 from ..series import READING_GROUPS
 from ..storage import Storage
@@ -88,23 +88,25 @@ def live_summary(data: dict) -> str:
 class Ecowitt(Source):
     name = "Ecowitt"
 
-    def __init__(self, cfg: Config, transport=None, ha_transport=None, storage: Storage | None = None):
+    def __init__(self, cfg: Config, transport=None, ha_transport=None, storage: Storage | None = None, ha: HomeAssistant | None = None):
         """transport: for Ecowitt's cloud, ha_transport: for Home Assistant (a test's stand-ins). Where the readings come from follows the
         settings (config.ecowitt_source): Home Assistant, Ecowitt's cloud, or Home Assistant with the cloud to make up what it lacks.
-        storage: the bot's file (lib/storage), opened at start; without one the station opens it itself. Either way the station closes it."""
+        storage: the bot's file (lib/storage), opened at start; without one the station opens it itself. Either way the station closes it.
+        ha: the process's Home Assistant client (shared with the air sensor, so a failing Home Assistant is said once), held and let go of
+        at close; without one the station makes its own when Home Assistant is set."""
         self.tz = cfg.tz
         self.storage = storage or Storage(cfg.storage_path, cfg.tz)
         self.fetches = Recent()   # the newest fetches, read from the storage while fresh
         macs = sorted({s.device for s in self.storage.sensors.all() if s.kind != AIR[0]})   # the station the file holds, so Home Assistant's readings join its history
-        home = HomeAssistantAPI(cfg.homeassistant_url, cfg.homeassistant_token, cfg.tz, macs[0] if len(macs) == 1 else "HOMEASSISTANT",
-                                ha_transport) if cfg.ecowitt_home_assistant else None
+        self.ha = (ha.held() if ha else HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token, ha_transport)) if cfg.homeassistant else None
+        home = HomeAssistantAPI(self.ha, cfg.tz, macs[0] if len(macs) == 1 else "HOMEASSISTANT") if cfg.ecowitt_home_assistant else None
         cloud = EcowittAPI(cfg.ecowitt_api_key, cfg.ecowitt_app_key, transport) if cfg.ecowitt_cloud else None
         self.api = FallbackAPI(home, cloud, cfg.tz) if home and cloud else home or cloud
         self.home = home                     # Home Assistant's API, if it is one of them (its first state is kept in the file)
         self.via = "HA/cloud" if home and cloud else "HA" if home else "cloud"
         self.has_minutes = home is not None   # (only Home Assistant has minutes)
         self.fast = home                     # the API that can be asked every LIVE_POLL_SECONDS, if any
-        self.ha = home.ha if home else HomeAssistant(cfg.homeassistant_url, cfg.homeassistant_token) if cfg.homeassistant else None   # (shared with the air sensor)
+        self.station = home.station if home else Station(self.ha) if self.ha else None   # its entities in Home Assistant (the bands, without `home`)
         self._ha_ok: bool | None = None
         self.live_marks = LiveMarks()   # the live readings' lows and highs, for the recent charts' bands
         self.groups = list(GROUPS)  # shared with the archive, which drops any group the station lacks
@@ -365,7 +367,7 @@ class Ecowitt(Source):
             return
         first, started = self._ha_ok is None, time.monotonic()
         try:
-            found = await self.ha.ranges(time.time() - (RANGE_KEEP_DAYS * 86400 if first else HA_RECENT_SECONDS))
+            found = await self.station.ranges(time.time() - (RANGE_KEEP_DAYS * 86400 if first else HA_RECENT_SECONDS))
             marks = await self.storage.write(lambda w: w.put_ranges(self.mac, found))
         except Exception as e:
             self.ha.trouble.failed("history for the charts' ranges", f"{type(e).__name__}: {e}",

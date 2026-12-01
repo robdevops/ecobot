@@ -244,11 +244,14 @@ HA_STEP = 64   # the gateway reports about once a minute
 class FakeHomeAssistant:
     """Handles /api/config, /api/states and /api/history/period like Home Assistant with the Ecowitt integration set up, from the same weather
     functions as FakeEcowitt. It has recorded `history_days` days; a state is recorded only when its number changes, as Home Assistant does.
-    `off`: it answers 503 (it is down); `units`: another unit for an entity (what its owner chose to see)."""
+    `off`: it answers 503 (it is down); `units`: another unit for an entity (what its owner chose to see); `outages`: [(from, until)]
+    epochs when the station was off, which its history records as each entity's "unavailable" (then nothing until it is back)."""
 
-    def __init__(self, history_days: float = 10, begins: float | None = None, units: dict | None = None, token: str = "tok"):
+    def __init__(self, history_days: float = 10, begins: float | None = None, units: dict | None = None, token: str = "tok",
+                 outages: list[tuple[float, float]] | None = None):
         self.begins = begins if begins is not None else datetime.now(timezone.utc).timestamp() - history_days * 86400
         self.units, self.token, self.off = units or {}, token, False
+        self.outages = outages or []
         self.calls: list[dict] = []
         self._answered: dict[tuple, bytes] = {}   # the history of a finished span, once made (the archive asks for each day once a cycle)
 
@@ -264,6 +267,9 @@ class FakeHomeAssistant:
 
     def unit(self, name: str) -> str:
         return self.units.get(name, HA_STATES[name][0])
+
+    def out(self, ts: float) -> bool:
+        return any(a <= ts < b for a, b in self.outages)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append({"path": request.url.path, **dict(request.url.params)})
@@ -293,12 +299,12 @@ class FakeHomeAssistant:
             rows, last = [], None
             first = int(max(start, self.begins) // HA_STEP * HA_STEP)
             if self.begins < start:   # held before the start: its state at the start is the first row
-                last = self.number(name, int(start) // HA_STEP * HA_STEP)
+                last = "unavailable" if self.out(start) else self.number(name, int(start) // HA_STEP * HA_STEP)
                 rows.append({"entity_id": entity, "state": str(last), "last_changed": datetime.fromtimestamp(start, timezone.utc).isoformat()})
             for ts in range(first, int(min(end, now)), HA_STEP):
                 if ts < self.begins:
                     continue
-                value = self.number(name, ts)
+                value = "unavailable" if self.out(ts) else self.number(name, ts)
                 if value != last:
                     row = {"state": str(value), "last_changed": datetime.fromtimestamp(ts + 0.25, timezone.utc).isoformat()}
                     rows.append({"entity_id": entity, **row} if not rows else row)
