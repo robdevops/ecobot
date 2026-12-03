@@ -3,4 +3,4 @@
 # Tuya cloud's client). No chat or model client, no Pillow, no source's packages.
 httpx
 mcp==2.3.0
-uvicorn==0.54.0
+uvicorn==0.55.0
