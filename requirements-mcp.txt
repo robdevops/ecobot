@@ -2,6 +2,6 @@
 # Pillow (requirements-charts.txt) for its chart images and the Status picture.
 holidays
 httpx
-mcp==2.3.0
+mcp==2.4.0
 uvicorn==0.54.0
 zeroconf
