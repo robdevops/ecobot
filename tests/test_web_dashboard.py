@@ -46,7 +46,7 @@ from lib.service.context import Context
 from lib.service.names import Catalogue
 from lib.ecowitt.reads import directions_on, pressure_on, rain_rates_on, wind_readings_on
 from lib.gauge_look import CHIPS, MAX_CHIP, START, SWEEP
-from lib.web_dashboard import (DESCRIPTION, ICON, ICON_URL, PAGE, RED_HANDS, WebDashboard, air_readings_of, rain_rate_of, readings_of,
+from lib.web_dashboard import (BACKGROUND, DESCRIPTION, ICON, ICON_URL, MASKABLE, PAGE, RED_HANDS, WebDashboard, air_readings_of, rain_rate_of, readings_of,
                                today_highs)
 from tests.chart_samples import _air, _station
 from tests.fakes import TZ, StandInService, gauges_result
@@ -164,7 +164,7 @@ async def test_the_page_and_its_data_are_served_without_a_token_to_any_host_and_
     assert preview_of(html)["og:image"] == ICON_URL                                                  # (the link preview's, on GitHub: only
                                                                                                       # a preview fetches it, not the browser)
     urls = [u for u in re.findall(r"https?://[^\s\"'<>]+", html) if u != "http://www.w3.org/2000/svg"]   # (the SVG namespace: a name)
-    assert urls == [ICON_URL] and " src=" not in html and "data:" not in html and links == ["dashboard/icon.png"] * 2
+    assert urls == [ICON_URL] and " src=" not in html and "data:" not in html and links == ["dashboard/icon.png"] * 2 + ["dashboard/manifest.webmanifest?page=dashboard"]
     assert "<title>Weather Dashboard</title>" in html                                                 # nothing fetched from elsewhere
     assert data.status_code == 200
     got = data.json()
@@ -677,7 +677,7 @@ async def test_the_page_answers_at_dashboard_slash_too_so_a_proxy_mapping_a_site
             data = await http.get(f"{base}/dashboard/" + "data")          # the page at the site's root asks for /data: the proxy's /dashboard/data
     assert slash.status_code == 200 and "location" not in slash.headers
     assert preview_of(slash.text)["og:image"] == preview_of(plain.text)["og:image"] == ICON_URL
-    same = lambda page: re.sub(r'="(?:dashboard/)?icon\.png"', '="ICON"', page)   # (the icon links)
+    same = lambda page: re.sub(r'="(?:dashboard/)?(icon\.png|manifest\.webmanifest)(?:\?page=dashboard)?"', r'="\1"', page)   # (the icon and manifest links)
     assert same(slash.text) == same(plain.text)                         # the same page but for its picture, beside it as it was asked for
     assert data.status_code == 200 and "tiles" in data.json()
     script = slash.text
@@ -705,7 +705,8 @@ async def test_the_link_preview_names_the_sun_icon_beside_the_page_as_it_was_ask
             icon = await http.get(f"{base}/dashboard/icon.png", headers={"Host": "deb1:8765"})        # no token, any Host
             head = await http.head(f"{base}/dashboard/icon.png")
             ranged = await http.get(f"{base}/dashboard/icon.png", headers={"Range": "bytes=0-32767"})   # (as Slack asks): all of it
-    for page, image in ((plain, "dashboard/icon.png"), (slash, "icon.png")):
+    for page, image, manifest in ((plain, "dashboard/icon.png", "dashboard/manifest.webmanifest?page=dashboard"),
+                                  (slash, "icon.png", "manifest.webmanifest")):
         tags = preview_of(page.text)
         assert tags == {"og:type": "website", "og:title": "Weather Dashboard", "og:description": DESCRIPTION, "og:image": ICON_URL,
                         "og:image:type": "image/png", "og:image:width": "512", "og:image:height": "512", "og:image:alt": "A sun",
@@ -715,7 +716,7 @@ async def test_the_link_preview_names_the_sun_icon_beside_the_page_as_it_was_ask
         assert page.text.index('name="twitter:card"') < page.text.index('rel="icon"') < 32_768          # (all of them before the icons)
         assert "<!--link preview-->" not in page.text
         icons = dict(re.findall(r'<link rel="([\w-]+)"[^>]*href="([^"]*)"', page.text))
-        assert icons == {"icon": image, "apple-touch-icon": image}       # the page's own icon is the same file: Signal and iMessage take it
+        assert icons == {"icon": image, "apple-touch-icon": image, "manifest": manifest}       # the page's own icon is the same file: Signal and iMessage take it
     assert icon.status_code == 200 and icon.headers["content-type"] == "image/png"
     assert icon.content == ICON.read_bytes() and int(icon.headers["content-length"]) == len(icon.content) < 300_000   # WhatsApp: < 300 KB
     assert "max-age=" in icon.headers["cache-control"] and "public" in icon.headers["cache-control"]
@@ -730,6 +731,39 @@ def test_the_icon_is_the_pages_own_sun_at_512_px():
     assert big.mode == "RGBA" and big.getpixel((0, 0))[3] == 0 and big.getpixel((256, 256))[3] == 255   # the sun on a clear ground
     assert "data:" not in PAGE.read_text()                                 # the page carries no icon of its own: it links this one
     assert ICON_URL.endswith("/main/" + ICON.relative_to(Path(__file__).resolve().parent.parent).as_posix())   # og:image: this file on GitHub
+
+
+async def test_the_page_installs_as_an_app_that_opens_the_address_it_was_installed_from(server):
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    async with Serving(http_app(server, tokens=(TOKEN,)), port):
+        for page, start in (("/dashboard", "/dashboard"), ("/dashboard/", "/dashboard/")):
+            text = (await get(base + page)).text
+            url = httpx.URL(base + page).join(html.unescape(re.search(r'<link rel="manifest" href="([^"]*)"', text)[1]))
+            got = await get(str(url), Host="deb1:8765")                      # no token, any Host
+            assert got.status_code == 200 and got.headers["content-type"].startswith("application/manifest+json")
+            app = got.json()
+            at = lambda ref: url.join(ref).path                             # (as a browser reads them: relative to the manifest)
+            assert at(app["start_url"]) == at(app["scope"]) == start        # the app's scope holds the page itself
+            assert app["display"] == "standalone" and app["name"] == "Weather Dashboard" and app["short_name"]
+            assert app["theme_color"] == app["background_color"] == BACKGROUND
+            assert f'name="theme-color" content="{BACKGROUND}"' in text and f"--bg: {BACKGROUND};" in text
+            assert [i["purpose"] for i in app["icons"]] == ["any", "maskable"]
+            for icon, file in zip(app["icons"], (ICON, MASKABLE)):
+                picture = await get(str(url.join(icon["src"])))
+                assert picture.content == file.read_bytes() and picture.headers["content-type"] == icon["type"] and icon["sizes"] == "512x512"
+        other = (await get(f"{base}/dashboard/manifest.webmanifest?page=//elsewhere.example")).json()
+        assert other["start_url"] == other["scope"] == "./"                 # no other page can be put in it
+
+
+def test_the_maskable_icon_is_opaque_with_the_sun_inside_the_circle_every_shape_keeps():
+    from PIL import Image
+    icon = Image.open(MASKABLE)
+    ground = tuple(bytes.fromhex(BACKGROUND[1:]))
+    assert icon.size == (512, 512) and icon.mode == "RGB"
+    assert icon.getpixel((256, 200)) != ground
+    assert all(icon.getpixel((x, y)) == ground for x in range(0, 512, 2) for y in range(0, 512, 2)
+               if math.hypot(x - 255.5, y - 255.5) > 0.4 * 512)
 
 
 async def test_the_data_carries_each_devices_own_reading_time_and_none_for_a_device_not_configured(server, station):
@@ -855,8 +889,9 @@ async def test_with_mcp_dashboard_off_there_is_no_page_and_mcp_is_as_it_was(serv
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     async with Serving(http_app(server, tokens=(TOKEN,), dashboard=False), port):
-        paths = ("/dashboard", "/dashboard/", "/dashboard/icon.png", "/dashboard/data", "/dashboard/events")
-        assert [(await get(f"{base}{path}")).status_code for path in paths] == [404] * 5
+        paths = ("/dashboard", "/dashboard/", "/dashboard/icon.png", "/dashboard/icon-maskable.png", "/dashboard/manifest.webmanifest",
+                 "/dashboard/data", "/dashboard/events")
+        assert [(await get(f"{base}{path}")).status_code for path in paths] == [404] * 7
         assert (await get(f"{base}/mcp", Accept="text/event-stream")).status_code == 401
     lines = [r.getMessage() for r in caplog.records if r.name == "lib.mcp_server.requests"]
     assert any("refused: GET /dashboard/data -> 404" in line for line in lines), lines
@@ -1711,6 +1746,17 @@ async def test_fewer_tiles_grow_evenly_to_fill_the_window_and_never_shrink_below
     # many: at least the full dashboard's size; a phone's scrolling tiles stay at theirs rather than shrink to fit
     assert min(width("tablet-many")) >= min(width("tablet-all")) and len(got["tablet-many"]["rects"]) == len(every) - 2
     assert width("phone-eight") == width("phone-all") and got["phone-eight"]["columns"] == "2" and len(got["phone-eight"]["rects"]) == 8
+
+
+@needs_browser
+async def test_the_browser_finds_the_page_installable_and_the_app_keeps_its_bottom_bar_clear_of_a_phones_home_bar(server, station):
+    got = await run_page(server, "--installed")
+    assert got["errors"] == [] and got["wrong"] == [] and got["blocked"] == [], got
+    assert got["manifest"].endswith("/dashboard/manifest.webmanifest?page=dashboard") and got["rules"] == 1
+    assert got["browser"]["status"] == 844                                  # in a browser: at the very bottom, as ever
+    for part in ("status", "units"):
+        assert got["app"][part] == got["browser"][part] - 34, got           # the app: above the home bar (34 px)
+    assert got["app"]["tiles"] <= got["app"]["status"] - 18, got            # the last tiles scroll clear of it
 
 
 @needs_browser

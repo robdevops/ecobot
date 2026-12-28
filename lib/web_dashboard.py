@@ -12,6 +12,10 @@
     and Messenger want og:image as a full https address and take no page icon, and ecobot-mcp can't know its own public address
     (nginx's `location / { proxy_pass http://deb1:8765/dashboard/; }` sends ecobot-mcp's own Host and /dashboard/), so nothing is set
     for it. Only link previews fetch og:image: a browser opening the page fetches nothing from elsewhere;
+  - GET /dashboard/manifest.webmanifest: the web app manifest, which lets a browser install the page as an app of its own (its name, colours
+    and icons: icon.png, and icon-maskable.png, the sun smaller on the page's background, for a system that cuts icons to its own shape). Its
+    addresses are relative to itself, so right behind any proxy; the page without the slash links it with "?page=NAME", so the app
+    opens the address it was installed from (manifest()). No service worker: browsers install without one, and the page is no use offline;
   - GET /dashboard/data: the tiles as JSON: the gauges' sheet (lib/gauge_sheet.py) from the service's `current` with context, answered
     from what is held (fetch off: a request never asks the station; the keep-warm keeps the live reading), as the Status picture's, each
     tile's specs.Tile fields and whether it is dimmed, with the time of the reading (`as_of`: the newer of the two devices'), each
@@ -51,7 +55,7 @@ no indoor sensor, and /dashboard/events counts none of them in, so an indoor cha
 the MCP tools, the Status picture and the alerts are as ever.
 
 No token is asked for (it is the weather and air readings only) and the Host isn't checked: a browser opens it by the machine's name. The MCP
-endpoint keeps both. MCP_DASHBOARD off: none of the four routes is served (404). `close()` ends the open streams, so uvicorn's
+endpoint keeps both. MCP_DASHBOARD off: none of the routes is served (404). `close()` ends the open streams, so uvicorn's
 graceful shutdown doesn't wait on them (ecobot_mcp's Uvicorn calls it once it stops accepting connections)."""
 
 import asyncio
@@ -62,6 +66,7 @@ import math
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -83,6 +88,9 @@ log = logging.getLogger(__name__)
 PAGE = Path(__file__).with_name("web_dashboard.html")
 ICON = Path(__file__).with_name("web_dashboard_icon.png")   # the page's sun, drawn large (its original, 534 px, at 512): WhatsApp asks 300 px, Facebook 200
 ICON_NAME, ICON_SIZE = "icon.png", 512
+MASKABLE = Path(__file__).with_name("web_dashboard_icon_maskable.png")   # the same sun at 400 px on BACKGROUND: whole inside the middle 80 % no system cuts into
+MASKABLE_NAME, MANIFEST_NAME = "icon-maskable.png", "manifest.webmanifest"
+BACKGROUND = "#14191D"   # the page's (--bg and theme-color in web_dashboard.html)
 ICON_URL = "https://raw.githubusercontent.com/robdevops/ecobot/main/lib/web_dashboard_icon.png"   # og:image: ICON as GitHub serves it (https, image/png)
 ANIMATIONS = 'data-animations="on"'   # on the page's <html>: "off" or "low" there as MCP_DASHBOARD_ANIMATIONS is
 MOTIONS = ("on", "off", "low")
@@ -460,8 +468,24 @@ class WebDashboard:
         which a browser or a link preview resolves against the URL it was given."""
         return ICON_NAME if path.endswith("/") else f"{path.rsplit('/', 1)[-1]}/{ICON_NAME}"
 
+    def manifest_url(self, path: str) -> str:
+        """Where the manifest is for a page asked for at `path`, as icon_url; without the slash, the page's own name goes with it."""
+        if path.endswith("/"):
+            return MANIFEST_NAME
+        name = path.rsplit("/", 1)[-1]
+        return f"{name}/{MANIFEST_NAME}?{urlencode({'page': name})}"
+
+    def manifest(self, named: bool, name: str) -> dict:
+        """The web app manifest. The app opens the page beside it ("./"), or with `named` the page a level up called `name` (/dashboard):
+        an app's pages must all start with its scope, and /dashboard doesn't start with /dashboard/."""
+        start = f"../{name}" if named else "./"
+        icon = {"sizes": f"{ICON_SIZE}x{ICON_SIZE}", "type": "image/png"}
+        return {"name": TITLE, "short_name": "Weather", "description": DESCRIPTION, "start_url": start, "scope": start,
+                "display": "standalone", "background_color": BACKGROUND, "theme_color": BACKGROUND,
+                "icons": [{"src": ICON_NAME, **icon, "purpose": "any"}, {"src": MASKABLE_NAME, **icon, "purpose": "maskable"}]}
+
     def preview(self, path: str) -> str:
-        """The Open Graph tags (and Twitter's card, read by Slack and Discord: "summary", a small square picture) and the page's icon links
+        """The Open Graph tags (and Twitter's card, read by Slack and Discord: "summary", a small square picture) and the page's icon and manifest links
         for a page asked for at `path`."""
         tags = [("og:type", "website"), ("og:title", TITLE), ("og:description", DESCRIPTION),
                 ("og:image", ICON_URL), ("og:image:type", "image/png"), ("og:image:width", str(ICON_SIZE)),
@@ -471,7 +495,8 @@ class WebDashboard:
                           '<meta name="twitter:card" content="summary">',
                           # the page's own icon, the same picture: what a browser shows, and what some link previews take (Signal, iMessage)
                           # (Signal, iMessage): a data: URI can't be fetched by one, a file beside the page needs no public URL
-                          f'<link rel="icon" type="image/png" href="{icon}">', f'<link rel="apple-touch-icon" href="{icon}">'])
+                          f'<link rel="icon" type="image/png" href="{icon}">', f'<link rel="apple-touch-icon" href="{icon}">',
+                          f'<link rel="manifest" href="{html.escape(self.manifest_url(path))}">'])
 
     # ---------- the routes ----------
     async def page(self, request: Request):
@@ -481,6 +506,15 @@ class WebDashboard:
 
     async def icon(self, request: Request):
         return Response(ICON.read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    async def maskable(self, request: Request):
+        return Response(MASKABLE.read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    async def manifest_route(self, request: Request):
+        # (only the page's own name is taken from the address, never another: the app can't be made to open something else)
+        name = request.url.path.rsplit("/", 2)[-2]
+        return JSONResponse(self.manifest(request.query_params.get("page") == name, name), media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
 
     async def data_route(self, request: Request):
         return JSONResponse(await self.data(), headers={"Cache-Control": "no-store"})
@@ -498,7 +532,9 @@ class WebDashboard:
         # The page at `path/` too, not a redirect to `path`: a redirect is built from the Host the request came with, so behind a proxy
         # that maps a site's root to `path/` it would send the browser to ecobot-mcp's own LAN address (the page finds its data either way)
         return [Route(path, self.page, methods=["GET"]), Route(f"{path}/", self.page, methods=["GET"]),
-                Route(f"{path}/{ICON_NAME}", self.icon, methods=["GET"]), Route(f"{path}/data", self.data_route, methods=["GET"]),
+                Route(f"{path}/{ICON_NAME}", self.icon, methods=["GET"]),
+                Route(f"{path}/{MASKABLE_NAME}", self.maskable, methods=["GET"]),
+                Route(f"{path}/{MANIFEST_NAME}", self.manifest_route, methods=["GET"]), Route(f"{path}/data", self.data_route, methods=["GET"]),
                 Route(f"{path}/events", self.events, methods=["GET"])]
 
 

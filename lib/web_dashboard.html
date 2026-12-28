@@ -23,14 +23,17 @@
      no weather, and nothing animated: the gauges' needles and readings straight at their new place, the zoom and the reflow at once,
      no transition. A browser asking for reduced motion: as off, whatever the setting. The data's updates as they come in each. -->
 <style>
-  :root { --bg: #14191D; --ink: #E8EAED; --soft: #B8BDC2; }
+  :root { --bg: #14191D; --ink: #E8EAED; --soft: #B8BDC2; --safe: 0px; }
+  /* Installed as an app: the strip and the bottom corners kept clear of a phone's home bar (a browser's own bar is there otherwise) */
+  @media (display-mode: standalone) { :root { --safe: env(safe-area-inset-bottom, 0px); } }
+  #status, #corner, #units, #reset { margin-bottom: var(--safe); }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
     font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "DejaVu Sans", Arial, sans-serif;
     -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { overflow-x: hidden; overflow-y: auto; }
   #grid { display: grid; justify-content: safe center; max-width: 100%; align-content: center; padding: var(--pad, 8px);
-    padding-bottom: calc(var(--pad, 8px) + var(--status, 18px)); min-height: 100%; }   /* (room under the tiles for the status line) */
+    padding-bottom: calc(var(--pad, 8px) + var(--status, 18px) + var(--safe)); min-height: 100%; }   /* (room under the tiles for the status line) */
   /* A tile: its own background clear (whatever is behind the page shows through it), its foreground opaque; a thin opaque frame
      (::before, inset, so neighbours don't share a line), seen only picked up, focused or red (not on mouseover). Its gauge can be dragged (user-select none), its
      title, reading and table keep their text selectable. transform-origin 0 0: the reflow animations' scale is from the corner.
@@ -4548,6 +4551,7 @@ const Sky = (() => {
   const FULL = MODE === "on" && !REDUCED;                // the weather drawn; the zoom and the gallery's slide animated
   const MOVING = MODE !== "off" && !REDUCED;             // the gauges sweeping; the tiles' reflow animated
   const PAD = 8, STATUS = 18;
+  const strip = () => STATUS + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe")) || 0);   // the strip's room at the bottom, a phone's home bar (--safe) included
   const NS = "http://www.w3.org/2000/svg";
   const PREFS_KEY = "ecobot.dashboard.v1";   // the preferences (localStorage, one versioned key): {order, hidden} and later stages' own
   const LONG_PRESS_MS = 450;           // touch: held this long without moving, a tile is picked up (Android's home screen)
@@ -5006,7 +5010,7 @@ const Sky = (() => {
     const n = grid.children.length;
     if (!n || !L) return;
     const aspect = L.cell[0] / L.cell[1];
-    const W = screenRoom().w - 2 * PAD, H = screenRoom().h - 2 * PAD - STATUS;
+    const W = screenRoom().w - 2 * PAD, H = screenRoom().h - 2 * PAD - strip();
     let fit = columns(n, W, H, aspect);
     const all = columns(Math.max(tiles.length, n), W, H, aspect);
     if (fit.w < all.w) fit = all;   // (only where every tile scrolls: then these do too, at that size)
@@ -5553,7 +5557,7 @@ const Sky = (() => {
     window.scrollTo(0, scrollY);   // (where the page was; and if the tile shown last is off the screen, scrolled to it)
     if (box) {
       const r = box.getBoundingClientRect();
-      if (r.top < 0 || r.bottom > window.innerHeight - STATUS) window.scrollBy(0, r.top - PAD);
+      if (r.top < 0 || r.bottom > window.innerHeight - strip()) window.scrollBy(0, r.top - PAD);
     }
     if (animate && box) flip(box, before, true);
   }
@@ -5594,7 +5598,7 @@ const Sky = (() => {
   // fits beside the status strip, centred in its place
   function galleryLayout() {
     const boxes = [...grid.children], n = boxes.length;
-    const aspect = L.cell[0] / TABLE_TOP, W = screenRoom().w, H = screenRoom().h - 2 * PAD - STATUS;
+    const aspect = L.cell[0] / TABLE_TOP, W = screenRoom().w, H = screenRoom().h - 2 * PAD - strip();
     const w = Math.min(W - 2 * PAD, H * aspect), h = w / aspect;
     for (const [k, v] of Object.entries({"--zw": w, "--zh": h, "--zfull": w * L.cell[1] / L.cell[0], "--zx": (W - w) / 2, "--zy": PAD + (H - h) / 2, "--pitch": W}))
       grid.style.setProperty(k, `${v}px`);

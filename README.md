@@ -320,6 +320,11 @@ The MCP tools, the Status picture (`ecobot://status`) and the alerts still have 
 To put it on a site of its own behind a reverse proxy, map the site's root to `/dashboard/` (it answers there too), e.g. with nginx
 `location / { proxy_pass http://deb1:8765/dashboard/; }`. The live updates need nothing more: they tell nginx not to buffer them.
 
+The page can be installed as an app, with its sun icon and a window of its own. On Android, use Chrome's menu, "Add to Home screen"
+or "Install app"; on a computer, the install button in Chrome's or Edge's address bar; on an iPhone or iPad, Share, "Add to Home
+Screen". Chrome and Edge install it only from an `https://` address (or `localhost`): over plain `http://` on the LAN, Android makes an
+ordinary shortcut that opens in the browser. The app needs ecobot-mcp in reach, as the page does: nothing is kept for offline use.
+
 A link to the page shared in a chat app previews with its sun icon, "Weather Dashboard" and a line about it (the page's Open Graph
 tags), behind a proxy too, with nothing to set: the preview's picture is the icon as this repository publishes it on GitHub
 (`raw.githubusercontent.com`), since WhatsApp and Messenger want a full https address and ecobot-mcp can't know its own. Only the

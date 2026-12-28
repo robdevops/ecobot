@@ -1388,6 +1388,37 @@ const shown = () => {
            skyCovers: parseFloat(c.style.width) >= el.clientWidth && parseFloat(c.style.height) >= el.clientHeight } };
 };
 
+// Installed as an app, at an iPhone's size with its home bar (34 px): the browser's own verdict on the manifest, and the bottom bar's place.
+async function installedMode(browser, url) {
+  const { context, page, errors } = await open(browser, url, 1, 1, { context: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } });
+  const cdp = await context.newCDPSession(page);
+  const bar = async () => {
+    await page.evaluate(() => { window.dispatchEvent(new Event("resize")); return new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))); });
+    return page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const bottom = (el) => Math.round(el.getBoundingClientRect().bottom);
+      return { status: bottom(document.getElementById("status")), units: bottom(document.getElementById("units")),
+        tiles: Math.max(...[...document.querySelectorAll(".tile")].map(bottom)) };
+    });
+  };
+  const out = {};
+  const { url: manifest, errors: wrong } = await cdp.send("Page.getAppManifest");
+  out.manifest = manifest;
+  out.wrong = wrong;
+  out.blocked = (await cdp.send("Page.getInstallabilityErrors")).installabilityErrors.map((e) => e.errorId).filter((id) => id !== "in-incognito");   // (a test's context is one)
+  await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 34 } });
+  out.browser = await bar();
+  out.rules = await page.evaluate(() => {   // (the display mode can't be emulated: the page's rule for it is made to match)
+    const rules = [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => r.media && r.media.mediaText === "(display-mode: standalone)");
+    for (const rule of rules) rule.media.mediaText = "all";
+    return rules.length;
+  });
+  out.app = await bar();
+  out.errors = errors;
+  await context.close();
+  console.log(JSON.stringify(out));
+}
+
 async function rotateMode(browser, url) {
   const out = {};
   const devices = { pixel7: [412, 839], ipadAir: [820, 1180], ipadPro13: [1032, 1376] };
@@ -5225,6 +5256,7 @@ async function weatherMode(browser, url, part) {
       process.stdout.write(JSON.stringify(third.includes("+") ? reports : reports[0]) + "\n");
     }
     else if (second === "--rotate") await rotateMode(browser, url);
+    else if (second === "--installed") await installedMode(browser, url);
     else if (second === "--fill") await fillMode(browser, url, JSON.parse(third));
     else if (second === "--weather") await weatherMode(browser, url, third);
     else await sizes(browser, url, second, JSON.parse(third));
