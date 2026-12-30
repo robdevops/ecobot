@@ -583,8 +583,8 @@ def test_the_crossing_chart_goes_back_to_the_last_crossing_and_a_day_at_least():
     now = datetime(2026, 11, 10, 14, 0, tzinfo=TZ).timestamp()
     period = lambda hours: crossing_chart(now - hours * 3600, now, TZ)[1]["period"]
     assert [period(h) for h in (0.5, 12, 24)] == ["1d"] * 3
-    assert [period(h) for h in (24.1, 25, 52.5, 167)] == ["25h", "26h", "53h", "168h"]
-    assert [period(h) for h in (168, 40 * 24)] == ["8d", "41d"]      # Tue 3 Nov to today; 1 Oct to today
+    assert [period(h) for h in (24.1, 25, 52.5, 167)] == ["25h", "26h", "54h", "168h"]
+    assert [period(h) for h in (168, 29 * 24, 85 * 24)] == ["8d", "30d", "31d"]      # from Tue 3 Nov, Mon 12 Oct, and no more than 31 days
     assert CHARTS["temps"][1]["period"] == "1d"
 
 
@@ -659,11 +659,13 @@ async def test_the_alert_charts_are_one_day_charts_drawn_from_each_sources_histo
         chart = await pictures.chart_data(eco, pictures.CHARTS[kind], TZ)
         assert picture(chart, text).newest and abs(picture(chart, text).newest - eco.now().timestamp()) < 3600, text
     now = int(eco.now().timestamp())
-    for days, period in ((2, "49h"), (9, "10d")):                    # and the crossing's since the last one, its own period kept with the others
-        chart = await pictures.chart_data(eco, pictures.crossing_chart(now - days * 86400, now, TZ), TZ)
+    for hours in (24.8, 48, 9 * 24, 85 * 24):                        # and the crossing's since the last one, its own period kept with the others
+        call = pictures.crossing_chart(now - int(hours * 3600), now, TZ)
+        chart = await pictures.chart_data(eco, call, TZ)
         picture(chart, "Temperature")
-        assert chart["drawn_by"]["arguments"]["period"] == period and len(chart["drawn_by"]["periods"]) == 5
-        assert datetime.fromisoformat(chart["panels"][0]["series"][0]["points"][0][0]).timestamp() <= now - days * 86400
+        assert chart["drawn_by"]["arguments"]["period"] == call[1]["period"] and len(chart["drawn_by"]["periods"]) == 5
+        first, last = (datetime.fromisoformat(chart["panels"][0]["series"][0]["points"][i][0]).timestamp() for i in (0, -1))
+        assert first <= now - min(hours, 29 * 24) * 3600 and now - last < 5 * 3600, hours   # from the last crossing (31 days at most) to this one
     transport, _ = air_transport(oldest=datetime.now(timezone.utc) - timedelta(days=5))
     (tmp_path / "air").mkdir()
     air = AirGradient(config(tmp_path / "air"), transport=transport)

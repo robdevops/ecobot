@@ -24,19 +24,23 @@ CHARTS = {"gusts": day_chart("wind"), "uv": day_chart("uv"), "temps": day_chart(
 CHART_POINTS = "drawn"   # every point, as drawn (lib/service/common.py AS_DRAWN)
 
 DAY, WEEK = 86400, 7 * 86400
-LEAD_SECONDS = 900   # the chart is drawn a few minutes after the reading that crossed: this much more keeps the last crossing in it
+LEAD_SECONDS = 45 * 60   # this much more keeps the last crossing in the chart: its readings are 30 minutes apart, and it is drawn a little
+                         # after the reading that crossed
+MOST_DAYS = 31           # a longer chart may be a point a day up to yesterday (lib/ecowitt/query.py FINE_DAYS): without today's crossing
 
 
 def crossing_chart(last: int, ts: int, tz) -> tuple[str, dict]:
     """The temperature chart for a crossing at `ts` (epochs): since the `last` one, and never less than CHARTS' one day. In hours ("53h")
-    up to a week, then in whole days, today's among them ("12d"): words, so its period can be swapped for another (drawn_by.periods)."""
+    up to a week, then in whole days, today's among them ("12d"), MOST_DAYS at most: words, so its
+    period can be swapped for another (drawn_by.periods)."""
     tool, args = CHARTS["temps"]
     if ts - last <= DAY:
         return tool, args
     if ts - last < WEEK:
         period = f"{math.ceil((ts - last + LEAD_SECONDS) / 3600)}h"
     else:
-        period = f"{(to_local(ts + LEAD_SECONDS, tz).date() - to_local(last, tz).date()).days + 1}d"
+        days = (to_local(ts + LEAD_SECONDS, tz).date() - to_local(last, tz).date()).days + 1
+        period = f"{min(days, MOST_DAYS)}d"
     return tool, {**args, "period": period}
 
 
@@ -50,8 +54,8 @@ def _service_of(source, tz):
 
 async def chart_data(source, call: tuple[str, dict], tz, service=None) -> dict | None:
     """The chart of the service `call` (one of CHARTS, or crossing_chart's) as data (3.7's JSON, with the `drawn_by` that draws
-    it again), as the service gives it (every point, as drawn): what an alert event carries. None when it cannot be made (the alert then goes out as text). `source` is the
-    station or the air sensor; `service` the service's tools, else built over `source`."""
+    it again), as the service gives it (every point, as drawn): what an alert event carries. None when it cannot be made
+    (the alert then goes out as text). `source` is the station or the air sensor; `service` the service's tools, else built over `source`."""
     tool, args = call
     try:
         service = service or _service_of(source, tz)
