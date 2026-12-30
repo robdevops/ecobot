@@ -50,6 +50,14 @@ def test_a_chart_whose_call_names_no_period_of_its_own_list_has_no_values(tmp_pa
     assert first["chart"] == {"tool": "summary", "arguments": start["arguments"]} and "chart" not in second
 
 
+def test_a_period_of_the_alerts_own_comes_first_among_the_values(tmp_path):
+    log = AlertLog(tmp_path / "alerts.sqlite", TZ, now=Clock())
+    log.append("temps", "Warmer outside", "Warmer", expires=T0 + 60,
+               chart={"drawn_by": {**DRAWN_BY, "arguments": {"readings": ["temperature"], "period": "53h"}}})
+    (item,) = feed.feed_read(log, ["temps"])["items"]
+    assert item["chart"]["arg"] == "period" and item["chart"]["values"] == ["53h", "1d", "7d", "1m"]
+
+
 def test_only_the_newest_items_are_listed(tmp_path, monkeypatch):
     monkeypatch.setattr(feed, "MAX_ITEMS", 2)
     log = AlertLog(tmp_path / "alerts.sqlite", TZ, now=Clock())

@@ -13,7 +13,8 @@
   The crossing has a back-off rule (rules.py): after an alert, a change is held for MCP_ALERT_COOLDOWN_MINUTES and then
   announced if the state still differs from the one last alerted; if it is back where it was, nothing is sent.
 Each alert is an event appended to the alert log (lib/alert_log.py), news for a while (rain RAIN_EXPIRES_SECONDS, gusts and UV their
-rearm time, the crossing its cooldown); gusts, UV and the crossing carry their chart as data, with the call that draws it again.
+rearm time, the crossing its cooldown); gusts, UV and the crossing carry their chart as data, with the call that draws it again
+(the crossing's goes back to the last crossing, and a day at least).
 """
 
 import asyncio
@@ -237,7 +238,7 @@ class WeatherMonitor:
             held = ts - c["alerted_time"]   # how long the side we last told about has stood
             was = f"{int(held // 86400)} days" if held >= 2 * 86400 else duration(held)
             icon = "\U0001f321️" if current == "warmer" else "\u2744\ufe0f"   # a thermometer for warmer, a snowflake for cooler
-            chart = await self._chart(pictures.CHARTS["temps"])
+            chart = await self._chart(pictures.crossing_chart(c["alerted_time"], ts, self.tz))
             self._emit("temps", f"{icon} It's now {abs(o - i):.1f}°C {current} outside than inside "
                                 f"({o:.1f}°C vs {i:.1f}°C). It had been {'cooler' if current == 'warmer' else 'warmer'} for {was}.",
                        f"{current.capitalize()} outside than inside", {"side": current, "outdoor_c": o, "indoor_c": i, "had_been_seconds": held},
@@ -259,6 +260,6 @@ class WeatherMonitor:
         return None if ts is None else to_local(ts, self.tz).isoformat(timespec="seconds")
 
     async def _chart(self, call: tuple[str, dict]) -> dict | None:
-        """The chart of the service `call` (pictures.CHARTS: the Wind button's for gusts), as data with its drawn_by, for an alert; None
-        when it cannot be made."""
+        """The chart of the service `call` (pictures.CHARTS: the Wind button's for gusts; crossing_chart), as data with its
+        drawn_by, for an alert; None when it cannot be made."""
         return await pictures.chart_data(self.station, call, self.tz, self.service)

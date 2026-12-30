@@ -32,7 +32,7 @@ ecobot-mcp's alert rules write each alert to its alert log, and `ecobot://feed` 
 - rain starting and stopping (with quiet hours, default midnight to 6 am, summed up when they end)
 - gusts over 40 km/h, with the last day's wind chart
 - UV index of 10 or more in two readings in a row, with the UV chart
-- indoor and outdoor temperatures crossing by more than 1 °C, with the temperature chart
+- indoor and outdoor temperatures crossing by more than 1 °C, with the temperature chart since the last crossing (at least a day)
 - unhealthy air (two readings in a row), and when it is safe again, with the particulates chart
 - grass pollen or thunderstorm asthma risk reaching High (optional)
 - a forecast day changing substantially (optional)

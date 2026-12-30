@@ -6,7 +6,7 @@ import pytest
 
 from lib.airgradient import Latest
 from lib.alert_log import AlertLog
-from lib.alerts.pictures import CHARTS
+from lib.alerts.pictures import CHARTS, crossing_chart
 from lib.alerts.particulates import ParticulatesMonitor
 from lib.alerts.store import AlertStore
 from lib.alerts.weather import WeatherMonitor
@@ -573,6 +573,19 @@ async def test_the_crossing_alert_carries_the_temperature_chart_when_there_is_on
     asking(m, photo=None)
     await m.check()
     assert len(sent) == 2 and "chart" not in sent.events[1]
+    asked = asking(m)
+    m.station.data = temps(25, 20, T0 + 6 * 3600 + 50 * 3600)      # over a day since that one: the chart goes back to it
+    await m.check()
+    assert asked == [("summary", {"readings": ["temperature"], "period": "51h", "chart": True})]
+
+
+def test_the_crossing_chart_goes_back_to_the_last_crossing_and_a_day_at_least():
+    now = datetime(2026, 11, 10, 14, 0, tzinfo=TZ).timestamp()
+    period = lambda hours: crossing_chart(now - hours * 3600, now, TZ)[1]["period"]
+    assert [period(h) for h in (0.5, 12, 24)] == ["1d"] * 3
+    assert [period(h) for h in (24.1, 25, 52.5, 167)] == ["25h", "26h", "53h", "168h"]
+    assert [period(h) for h in (168, 40 * 24)] == ["8d", "41d"]      # Tue 3 Nov to today; 1 Oct to today
+    assert CHARTS["temps"][1]["period"] == "1d"
 
 
 async def test_the_gusts_alert_carries_the_wind_chart(tmp_path):
@@ -645,6 +658,12 @@ async def test_the_alert_charts_are_one_day_charts_drawn_from_each_sources_histo
     for kind, text in (("temps", "Temperature"), ("gusts", "Wind"), ("uv", "UV")):
         chart = await pictures.chart_data(eco, pictures.CHARTS[kind], TZ)
         assert picture(chart, text).newest and abs(picture(chart, text).newest - eco.now().timestamp()) < 3600, text
+    now = int(eco.now().timestamp())
+    for days, period in ((2, "49h"), (9, "10d")):                    # and the crossing's since the last one, its own period kept with the others
+        chart = await pictures.chart_data(eco, pictures.crossing_chart(now - days * 86400, now, TZ), TZ)
+        picture(chart, "Temperature")
+        assert chart["drawn_by"]["arguments"]["period"] == period and len(chart["drawn_by"]["periods"]) == 5
+        assert datetime.fromisoformat(chart["panels"][0]["series"][0]["points"][0][0]).timestamp() <= now - days * 86400
     transport, _ = air_transport(oldest=datetime.now(timezone.utc) - timedelta(days=5))
     (tmp_path / "air").mkdir()
     air = AirGradient(config(tmp_path / "air"), transport=transport)

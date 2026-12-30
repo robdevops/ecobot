@@ -4,7 +4,8 @@ alerts to the chats that subscribe, with no client of its own (docs/ecobot-mcp.m
 {identity, kinds: [{kind, label, words}], items: [{id, kind, time, expires, text, [link], [chart]}]}: the log's identity; the kinds the
 server can send now (by its sources), each with its button's label and the words people use for it; the alerts not yet expired, oldest
 first, the newest MAX_ITEMS. An item's `link` is its link's URL. Its `chart` is the call that draws it, its drawn_by's: {tool, arguments},
-with `arg` "period" and `values` its periods when the call names a period that is one of them, so a client can offer them as buttons."""
+with `arg` "period" and `values` its periods when the call names one in words, so a client can offer them as buttons; a period of the
+alert's own ("53h": since the last temperature crossing) comes first among them, as a client offers only values that hold the call's."""
 
 from .alerts.kinds import LABELS, WORDS
 
@@ -43,6 +44,7 @@ def _chart(chart) -> dict | None:
         return None
     out = {"tool": drawn_by["tool"], "arguments": drawn_by["arguments"]}
     values = [p["period"] for p in drawn_by.get("periods") or [] if isinstance(p, dict) and isinstance(p.get("period"), str)]
-    if values and drawn_by["arguments"].get("period") in values:
-        out.update(arg="period", values=values)
+    period = drawn_by["arguments"].get("period")
+    if values and isinstance(period, str) and period:
+        out.update(arg="period", values=values if period in values else [period, *values])
     return out

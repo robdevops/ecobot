@@ -306,7 +306,8 @@ every 60 seconds, particulates every 30 minutes and only then, since its two-rea
   ("🌧️ It's started raining: 0.4 mm so far"); `data` the figures behind it; `link` the page that goes with it (the AirGradient
   dashboard for particulates, the pollen site for pollen); `chart` its chart data when it has one (gusts, UV, temperature,
   particulates), which like every chart carries the call that drew it (`drawn_by`, 3.7), so a client's 🔄 calls it again for the
-  latest readings with no knowledge of the kinds.
+  latest readings with no knowledge of the kinds. Each is a one-day chart, but the temperature crossing's goes back to the last crossing
+  when that is over a day ago ("53h"; from a week, whole days, "12d").
 - **Alerts go stale:** `expires` is set by the rule (rain and gusts about an hour, UV its rearm time, particulates the next check,
   pollen the end of its day, a forecast the day it is about), and `ecobot://feed` lists only unexpired alerts.
   A client back after a gap sends what is still true, never the morning's rain as news.
@@ -316,7 +317,7 @@ every 60 seconds, particulates every 30 minutes and only then, since its two-rea
   format (its `docs/FEEDS.md`; `lib/feed.py`), so signalbot posts them to the chats subscribed with `/alerts`, with no client of ours:
   the kinds this server can send now (by its sources), each with its label and the words people use for it; each alert's id as a
   string, its `text`, its link's URL, and its chart's `drawn_by` as `{tool, arguments}`, with `arg` "period" and its periods as `values`
-  when the call names one, which signalbot offers as buttons. signalbot reads it every 30 seconds. There is no `ecobot://alerts`: the feed is
+  when the call names one (its own first, when it isn't among them: "53h"), which signalbot offers as buttons. signalbot reads it every 30 seconds. There is no `ecobot://alerts`: the feed is
   the one alert resource, with no `since` or `expired` query.
 - **The forecast alert is station-wide:** for today and tomorrow, it compares each new forecast with the first one fetched after 6am
   that day (its baseline), alerts when the maximum moves by more than 2°C or the chance of rain rises past 50% (or falls from there to 30% or less: the band
